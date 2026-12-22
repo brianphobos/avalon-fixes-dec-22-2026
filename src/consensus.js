@@ -2201,45 +2201,39 @@ let consensus = {
         })
     },
     verifySignature: (message, cb) => {
-        if (!message || !message.s) {
-            cb(false)
-            return
+        // The callback runs outside the guard on purpose: an error in the caller's
+        // own processing must not be reported as a bad signature, nor run it twice.
+        let valid = false
+        try {
+            valid = consensus.isSignatureValid(message)
+        } catch (e) {
+            // R42: malformed base58, a wrong-length signature or an unparsable
+            // value all throw in the libraries. It is simply not a valid vote.
+            valid = false
         }
-        let sign = message.s.s
-        let name = message.s.n
-        let sigVersion = message.s.v || 1
-        let tmpMess = cloneDeep(message)
-        delete tmpMess.s
-        let serialized
-        if (sigVersion === 2)
-            serialized = JSON.stringify(Object.keys(tmpMess).sort().reduce((o, k) => { o[k] = tmpMess[k]; return o }, {}))
-        else
-            serialized = JSON.stringify(tmpMess)
-        let hash = crypto.createHash('sha256').update(serialized).digest('hex')
-        let pub = consensus.getActiveLeaderKey(name)
-        if (pub && secp256k1.ecdsaVerify(
-            bs58.decode(sign),
-            Buffer.from(hash, 'hex'),
-            bs58.decode(pub))) {
-            cb(true)
-            return
+        cb(valid)
+    },
+    isSignatureValid: (message) => {
+        if (!message || !message.s || typeof message.s.s !== 'string' || typeof message.s.n !== 'string')
+            return false
+        const pub = consensus.getActiveLeaderKey(message.s.n)
+        if (!pub) return false
+        const sign = bs58.decode(message.s.s)
+        if (sign.length !== 64) return false
+        const pubKey = bs58.decode(pub)
+        const sigVersion = message.s.v || 1
+        const payload = cloneDeep(message)
+        delete payload.s
+        const verifies = (sortedKeys) => {
+            const serialized = sortedKeys
+                ? JSON.stringify(Object.keys(payload).sort().reduce((o, k) => { o[k] = payload[k]; return o }, {}))
+                : JSON.stringify(payload)
+            const hash = crypto.createHash('sha256').update(serialized).digest()
+            return secp256k1.ecdsaVerify(sign, hash, pubKey)
         }
+        if (verifies(sigVersion === 2)) return true
         // Transition fallback: before the hardfork, accept the other serialization too
-        if (!config.forceFinalize) {
-            if (sigVersion === 2)
-                serialized = JSON.stringify(tmpMess)
-            else
-                serialized = JSON.stringify(Object.keys(tmpMess).sort().reduce((o, k) => { o[k] = tmpMess[k]; return o }, {}))
-            hash = crypto.createHash('sha256').update(serialized).digest('hex')
-            if (pub && secp256k1.ecdsaVerify(
-                bs58.decode(sign),
-                Buffer.from(hash, 'hex'),
-                bs58.decode(pub))) {
-                cb(true)
-                return
-            }
-        }
-        cb(false)
+        return !config.forceFinalize && verifies(sigVersion !== 2)
     },
 }
 

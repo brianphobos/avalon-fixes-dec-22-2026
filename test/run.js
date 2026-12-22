@@ -73,7 +73,10 @@ const tests = [
     'ff-message-validation.js',
     'ff-fetch-relay-budget.js',
     'query-block-errors.js',
-    'image-sharp.js'
+    'image-sharp.js',
+    'p2p-malformed-messages.js',
+    'false-head-claim.js',
+    'http-hostile-data.js'
 ]
 
 let failed = 0

@@ -176,6 +176,13 @@ let transaction = {
                 if (!Array.isArray(tx.signature[s]) || tx.signature[s].length !== 2 || typeof tx.signature[s][0] !== 'string' || !Number.isInteger(tx.signature[s][1]))
                     return cb(false, 'invalid multisig tx signature #'+s)
 
+        // R42: an unknown or retired type (e.g. 9) has no definition. Reject it
+        // here: the lookup below runs before the signature is checked, so anyone
+        // could make it throw.
+        if (!Transaction.transactions[tx.type]) {
+            cb(false, 'forbidden transaction type'); return
+        }
+
         // enforce transaction limits
         if (config.txLimits[tx.type] && config.txLimits[tx.type] === 1) {
             cb(false, 'transaction type is disabled'); return
@@ -199,10 +206,16 @@ let transaction = {
             cb(false, 'transaction already in chain'); return
         }
         // verify hash matches the transaction's payload
-        let newTx = cloneDeep(tx)
-        delete newTx.signature
-        delete newTx.hash
-        let computedHash = crypto.createHash('sha256').update(JSON.stringify(newTx)).digest('hex')
+        // R42: cloning/serialising recurses, so a deeply nested payload throws.
+        let newTx, computedHash
+        try {
+            newTx = cloneDeep(tx)
+            delete newTx.signature
+            delete newTx.hash
+            computedHash = crypto.createHash('sha256').update(JSON.stringify(newTx)).digest('hex')
+        } catch (e) {
+            cb(false, 'invalid tx cannot be serialized'); return
+        }
         if (skiphash[tx.hash] && skiphash[tx.hash] === computedHash && !(!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks))
             logr.warn('SKIPHASH used for tx', tx.hash, tx)
         if (computedHash !== tx.hash && (skiphash[tx.hash] !== computedHash || (!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks))) {
@@ -211,8 +224,13 @@ let transaction = {
         // ensure nothing gets lost when serialized in bson
         // skipped during replays or rebuilds
         if (!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks && Transaction.transactions[tx.type].bsonValidate) {
-            let bsonified = bson.deserialize(bson.serialize(newTx))
-            let bsonifiedHash = crypto.createHash('sha256').update(JSON.stringify(bsonified)).digest('hex')
+            let bsonifiedHash = null
+            try {
+                let bsonified = bson.deserialize(bson.serialize(newTx))
+                bsonifiedHash = crypto.createHash('sha256').update(JSON.stringify(bsonified)).digest('hex')
+            } catch (e) {
+                logr.debug('tx cannot be stored as bson: ' + e.message)
+            }
             if (computedHash !== bsonifiedHash)
                 return cb(false, 'unserializable transaction, perhaps due to non-utf8 character?')
         }
