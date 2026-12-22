@@ -41,6 +41,8 @@ module.exports = {
                     { link: req.params.link }
                 ]
             }).then(content => {
+                if (!content)
+                    return res.send([])
                 return db.collection('accounts').findOne({ name: req.params.username }).then(account => {
                     if (!account || !account.follows)
                         res.send([])

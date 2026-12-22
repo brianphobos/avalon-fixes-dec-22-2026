@@ -80,7 +80,7 @@ module.exports = {
                     imageUrl = DEFAULT_AVATAR
                 } else {
                     imageUrl = account.json.profile.avatar
-                    if (!imageUrl.startsWith('http')) {
+                    if (typeof imageUrl !== 'string' || !imageUrl.startsWith('http')) {
                         isDefault = true
                         imageUrl = DEFAULT_AVATAR
                     }
@@ -123,7 +123,7 @@ module.exports = {
                 if (!account.json || !account.json.profile || !account.json.profile.cover_image)
                     return res.status(404).send({error: 'cover image url not available'})
                 const imageUrl = account.json.profile.cover_image
-                if (!imageUrl.startsWith('http'))
+                if (typeof imageUrl !== 'string' || !imageUrl.startsWith('http'))
                     return res.status(404).send({error: 'invalid cover image url'})
 
                 fetchAndRespondImage(imageUrl,res,2048,512,(imgJson) => {
