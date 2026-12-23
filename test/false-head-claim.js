@@ -164,18 +164,38 @@ test('a peer that never answers stops being treated as ahead, then gets another 
     assert.strictEqual(p2p.isPeerAhead(liar, head._id), true)
 })
 
-test('invalid blocks count against the peer that served them', () => {
+test('an intrinsically invalid block counts against the peer that served it', () => {
+    // The block extends our chain (phash matches our head) but fails validation,
+    // so it is genuinely the supplier's fault.
     const liar = peer(1012)
     reset([liar])
     applyResult = (block, cb) => { const e = new Error('invalid block'); e.invalidBlock = true; cb(e, block) }
     tick(1500)
     for (let i = 0; i < 2; i++) {
-        liar.deliver({ t: 3, d: { _id: 1001, hash: 'junk', phash: 'nope' } })
+        liar.deliver({ t: 3, d: { _id: 1001, hash: 'junk', phash: 'head' } })
         p2p._recoverTicking = false
         p2p.recover()
     }
     assert.strictEqual(applyCalls, 2)
     assert.ok(liar.distrustUntil > now)
+})
+
+test('a block that does not extend our chain is a fork, not the peer\'s fault', () => {
+    // A phash mismatch means WE are on a minority branch; the peer served an
+    // honest block. It must not be struck (regression from the G10 all-leaders
+    // -down drill, where a diverged leader distrusted every honest peer and
+    // could never catch up).
+    const honest = peer(1012)
+    reset([honest])
+    applyResult = (block, cb) => { const e = new Error('invalid phash'); e.invalidBlock = true; cb(e, block) }
+    tick(1500)
+    for (let i = 0; i < 4; i++) {
+        honest.deliver({ t: 3, d: { _id: 1001, hash: 'junk', phash: 'a-different-branch' } })
+        p2p._recoverTicking = false
+        p2p.recover()
+    }
+    assert.ok(applyCalls >= 2)
+    assert.ok(!(honest.distrustUntil > now), 'an honest peer on the winning branch is never distrusted')
 })
 
 test('a local storage error is not blamed on the peer', () => {

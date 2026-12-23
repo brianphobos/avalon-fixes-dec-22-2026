@@ -2119,9 +2119,14 @@ let p2p = {
             const supplier = block && block._peer
             if (supplier) delete block._peer
             if (err) {
-                // R43: only a block that failed validation is the peer's fault; a
-                // local storage or flush error is not.
-                if (err.invalidBlock) p2p.strikePeer(supplier, 'it served an invalid block')
+                // R43: a block that fails INTRINSIC validation (bad signature,
+                // hash, skip attestation or an unauthorized miner) is the peer's
+                // fault. A block that merely fails to extend our chain (a fork /
+                // phash mismatch) is NOT: the peer served an honest block and it
+                // is our node that sits on a minority branch. So the strike is
+                // deferred until divergence has been ruled out below. A local
+                // storage/flush error is never the peer's fault either.
+                let diverged = false
                 // Divergence detection (F8): the fetched block does not extend our
                 // chain — it is head+1 with the wrong parent hash, OR it is a block
                 // at/below our head with a DIFFERENT hash (a real fork). A block at
@@ -2157,6 +2162,7 @@ let p2p = {
                     // head — but it is still a conflict that must go through the
                     // existing divergence path, not spin in the retry loop.
                     if (err && err.conflict) {
+                        diverged = true
                         if (p2p.lastDivergenceHeight !== bid) {
                             p2p.lastDivergenceHeight = bid
                             events.emit('chain-divergence', 'error', {
@@ -2171,6 +2177,7 @@ let p2p = {
                         if (p2p._rollbackPending) return
                     }
                     const phashMismatch = bid === head._id + 1 && block.phash && block.phash !== head.hash
+                    if (phashMismatch || alreadyHave) diverged = true
                     if ((phashMismatch || alreadyHave) && p2p.lastDivergenceHeight !== bid) {
                         p2p.lastDivergenceHeight = bid
                         events.emit('chain-divergence', 'error', {
@@ -2193,6 +2200,10 @@ let p2p = {
                         if (p2p._rollbackPending) return
                     }
                 }
+                // R43: divergence has now been ruled out, so an invalid block
+                // really is the supplier's fault — strike it. A diverged peer is
+                // honest (we are the one that must roll back), so it is spared.
+                if (err.invalidBlock && !diverged) p2p.strikePeer(supplier, 'it served an invalid block')
                 // try another peer if bad block
                 cache.rollback()
                 dao.resetID()
