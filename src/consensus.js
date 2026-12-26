@@ -97,6 +97,7 @@ let consensus = {
     finalizing: false,
     forceFinalizeTimeout: null,
     ffProposals: null,
+    ownVotes: {},
     ffResolveTimeout: null,
     ffVote: null,
     ffMonotoneRejects: 0,
@@ -1339,6 +1340,10 @@ let consensus = {
                     consensus.qcRememberVote(qcH, round, block.hash, process.env.NODE_OWNER, signed)
                 })
             p2p.broadcast(signed)
+            // R54: kept for resendStalled(), for the height being decided only.
+            for (const key of Object.keys(consensus.ownVotes))
+                if (!key.startsWith(voteHeight + ':')) delete consensus.ownVotes[key]
+            consensus.ownVotes[voteHeight + ':' + round + ':' + block.hash] = msgD
             // Transferable fork proof: keep our own signed COMMIT regardless of
             // QC_SHADOW, so peers can verify the block we actually finalized.
             if (round === consensusQuorum.COMMIT)
@@ -1347,6 +1352,33 @@ let consensus = {
 
         // try to move to next consensus step
         consensus.tryNextStep()
+    },
+    // R54: on a stalled chain, repeat the candidates for the next height and our
+    // own votes for them.
+    //
+    // A vote is normally sent once. A leader that was offline at that moment
+    // never sees it, so after it returned the leaders held different tallies for
+    // the same block and none reached the quorum, although all were online. Only
+    // blocks we hold and votes we already cast are repeated: nothing new is
+    // decided here.
+    resendStalled: () => {
+        const now = Date.now()
+        if (now - (consensus._resentAt || 0) < 2 * config.blockTime) return
+        if (consensus.finalizing || !consensus.isActive()) return
+        const height = chain.getLatestBlock()._id + 1
+        const stalled = consensus.possBlocks.filter(pb => pb && pb.block && pb.block._id === height && pb.block.hash)
+        if (stalled.length === 0) return
+        consensus._resentAt = now
+        logr.debug('Chain stalled at ' + height + ': repeating our votes for ' + stalled.length + ' candidate(s)')
+        for (const pb of stalled)
+            for (let r = 0; r < config.consensusRounds; r++) {
+                const vote = consensus.ownVotes[height + ':' + r + ':' + pb.block.hash]
+                if (!vote) continue
+                // The round 0 vote carries the block, as the producer's does: its
+                // producer may be offline, and a returning leader needs it.
+                const d = Object.assign({}, vote, { ts: now }, r === 0 ? { b: pb.block } : {})
+                p2p.broadcast(consensus.signMessage({ t: 6, d: d }))
+            }
     },
     remoteRoundConfirm: (message) => {
         let block = message.d.b

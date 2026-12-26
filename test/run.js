@@ -80,7 +80,8 @@ const tests = [
     'http-hostile-data.js',
     'r50-ff-commit-refusal.js',
     'r52-catch-up-gate.js',
-    'r53-own-block-hash.js'
+    'r53-own-block-hash.js',
+    'r54-repeat-votes.js'
 ]
 
 let failed = 0

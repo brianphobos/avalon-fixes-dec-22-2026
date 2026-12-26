@@ -326,6 +326,7 @@ function startDaemonAfterLeaderHealth() {
         // never mine (the scheduled leader alone kept the chain alive).
         if (stale && !p2p.isCatchingUp() && !chain.workerPending)
             chain.minerWorker(head)
+        if (stale && !p2p.isCatchingUp()) consensus.resendStalled()
     }, config.blockTime)
 
     // regularly clean up old txs from mempool
