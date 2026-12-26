@@ -76,7 +76,10 @@ const tests = [
     'ff-fetch-relay-budget.js',
     'query-block-errors.js',
     'http-r49.js',
-    'image-sharp.js'
+    'image-sharp.js',
+    'http-hostile-data.js',
+    'r50-ff-commit-refusal.js',
+    'r52-catch-up-gate.js'
 ]
 
 let failed = 0

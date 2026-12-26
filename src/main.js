@@ -324,7 +324,7 @@ function startDaemonAfterLeaderHealth() {
         // runs every blockTime, and a staggered backup waits pos*blockTime, so
         // re-nudging would clear its timer before it fires and the backup would
         // never mine (the scheduled leader alone kept the chain alive).
-        if (stale && !p2p.recovering && !chain.workerPending)
+        if (stale && !p2p.isCatchingUp() && !chain.workerPending)
             chain.minerWorker(head)
     }, config.blockTime)
 

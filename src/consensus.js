@@ -1360,6 +1360,16 @@ let consensus = {
         for (let i = 0; i < consensus.possBlocks.length; i++) 
             if (block.hash === consensus.possBlocks[i].block.hash) {
                 const poss = consensus.possBlocks[i]
+                // R50: the signed height must be the candidate's own height. A
+                // vote for this block filed under another height would later
+                // look like a conflicting COMMIT there and block its
+                // force-finalize.
+                if (Number.isInteger(message.d.h) && Number.isInteger(poss.block._id)
+                && message.d.h !== poss.block._id) {
+                    logr.warn('Ignoring a vote by ' + leader + ' for #' + poss.block._id
+                        + ' signed for height ' + message.d.h)
+                    break
+                }
                 const qcH = Number.isInteger(message.d.h) ? message.d.h
                     : (Number.isInteger(poss.block._id) ? poss.block._id : -1)
                 // d.vr is the candidate view round; fall back to the candidate's
@@ -2207,7 +2217,12 @@ let consensus = {
                 + (consensus._localFinalizedHeight === height && consensus._localFinalizedHash
                     && consensus._localFinalizedHash !== winner.block.hash
                     ? ' local-finality ' + String(consensus._localFinalizedHash).substr(0, 8) : ''))
+            consensus.ffProposals = null
             consensus.finalizing = false
+            // R50: keep trying. Without this no event restarts the round, and the
+            // height stays stuck even after the votes settle.
+            const retryTimer = setTimeout(() => consensus.scheduleForceFinalize(), 5000)
+            if (retryTimer.unref) retryTimer.unref()
             return
         }
         // S0' shadow: force-finalize must not contradict our own precommit.

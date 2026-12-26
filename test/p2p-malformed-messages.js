@@ -147,7 +147,6 @@ test('non-JSON and unknown/malformed envelopes disconnect without throwing', () 
     assert.doesNotThrow(() => ws.deliverRaw('{not json'), 'non-JSON must not throw')
     assert.strictEqual(ws.closed, true, 'non-JSON must disconnect')
     assertMalformed('missing type', { d: {} })
-    assertMalformed('unknown type', { t: 10, d: {} })
     assertMalformed('missing payload', { t: 0 })
 })
 
@@ -207,6 +206,33 @@ test('t:8 FF_FETCH rejects malformed requests', () => {
 test('t:9 FF_BLOCK rejects malformed blocks', () => {
     assertMalformed('FF_BLOCK no hash', { t: 9, d: { _id: 101 } })
     assertMalformed('FF_BLOCK bad signature', { t: 9, d: { _id: 101, hash: 'h', signature: '00', miner: 'miner1', txs: [] } })
+})
+
+function assertIgnored(name, frame) {
+    const ws = freshPeer()
+    assert.doesNotThrow(() => ws.deliver(frame), name + ' must not throw')
+    assert.strictEqual(ws.closed, false, name + ' must not disconnect the peer')
+}
+
+test('R51: messages from an honest peer at another height are ignored, not punished', () => {
+    assertIgnored('FF_FETCH for an applied height', { t: 8, d: { height: 100, hashes: ['aa'] } })
+    assertIgnored('FF_FETCH for a future height', { t: 8, d: { height: 105, hashes: ['aa'] } })
+    for (const _id of [100, 102])
+        assertIgnored('FF_BLOCK for #' + _id,
+            { t: 9, d: { _id, hash: 'h', signature: '00', miner: 'miner1', txs: [] } })
+})
+
+test('R51: a message type from a newer version is ignored', () => {
+    assertIgnored('unknown type', { t: 10, d: {} })
+})
+
+test('a peer whose socket is already gone is closed without throwing', () => {
+    const ws = freshPeer()
+    p2p.sockets = []
+    ws._socket = {}
+    assert.doesNotThrow(() => p2p.handshake(ws))
+    assert.strictEqual(ws.closed, true)
+    assert.strictEqual(p2p.sockets.length, 0)
 })
 
 test('transaction.isValid rejects type 9 immediately without throwing', () => {

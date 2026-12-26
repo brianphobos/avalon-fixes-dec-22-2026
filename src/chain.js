@@ -48,6 +48,10 @@ class Block {
     }
 }
 
+// R52: `p2p.recovering` alone must not stop this node from producing; see
+// p2p.isCatchingUp().
+const catchingUp = () => typeof p2p.isCatchingUp === 'function' ? p2p.isCatchingUp() : !!p2p.recovering
+
 let chain = {
     blocksToRebuild: [],
     restoredBlocks: 0,
@@ -219,7 +223,7 @@ let chain = {
                     // could stall with a proposal only half the network knows.
                     logr.debug('mineBlock: own candidate for ' + ownHeight
                         + ' has ' + peerVotes + ' peer vote(s); keeping and re-broadcasting it')
-                    if (!p2p.recovering && p2p.broadcastBlock)
+                    if (!catchingUp() && p2p.broadcastBlock)
                         p2p.broadcastBlock(own.block)
                     cb(null, newBlock)
                     return
@@ -500,14 +504,14 @@ let chain = {
                         return
                     }
                     // and broadcast to peers (if not replaying)
-                    if (!p2p.recovering)
+                    if (!catchingUp())
                         p2p.broadcastBlock(newBlock)
 
                     // process notifications and leader stats (non blocking)
                     notifications.processBlock(newBlock)
 
                     // emit event to confirm new transactions in the http api
-                    if (!p2p.recovering)
+                    if (!catchingUp())
                         for (let i = 0; i < newBlock.txs.length; i++)
                             transaction.eventConfirmation.emit(newBlock.txs[i].hash)
 
@@ -631,7 +635,7 @@ let chain = {
         chain.schedulePendingBlocks()
     },
     minerWorker: (block) => {
-        if (p2p.recovering) return
+        if (catchingUp()) return
         clearTimeout(chain.worker)
         chain.workerPending = false
 
@@ -706,6 +710,8 @@ let chain = {
         chain.workerPending = true
         chain.worker = setTimeout(function(){
             chain.workerPending = false
+            // A catch-up may have started since this timer was armed.
+            if (catchingUp()) return
             // One proposer per round: a BACKUP proposes only if no candidate block
             // for this height has been seen yet — i.e. the leader's (and earlier
             // backups') slots are proven empty. A node inside its POST-CATCH-UP

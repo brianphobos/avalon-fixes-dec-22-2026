@@ -22,6 +22,10 @@ const RECOVER_BLOCK_TIMEOUT = parseInt(
 // recovery loop alive forever.
 const MAX_PEER_BLOCK_MISSES = parseInt(
     process.env.P2P_BLOCK_MISS_LIMIT || '3', 10) || 3
+// R52: how long a recovery that applies nothing may keep this node out of block
+// production and voting, and how often that window may be used.
+const UNPROVEN_CATCHUP_MS = 5000
+const UNPROVEN_COOLDOWN_MS = 10 * 60 * 1000
 // R19: unsolicited NEW_BLOCKs are accepted only for head+1 (see handleNewBlock);
 // the old head+16 window is gone. Anything further ahead simply arrives again as
 // head+1 once we apply the intermediate blocks.
@@ -119,6 +123,12 @@ let p2p = {
     // received block can sit here behind a slow persist while the request that
     // carried it has already been removed from pendingRequests.
     applyingBlocks: null,
+    // R52: time of the last block applied by the recovery path, whether the
+    // current recovery applied one, and the window for a recovery without one.
+    lastRecoveredAt: 0,
+    recoveryProgress: false,
+    unprovenUntil: 0,
+    unprovenCooldownUntil: 0,
     // R17: hashes already relayed (bounded LRU-ish set), so a block received
     // from several peers is forwarded at most once.
     relayedBlocks: null,
@@ -432,7 +442,12 @@ let p2p = {
             ws.close(); return
         }
         // refuse connection from banned peers
-        let remoteIp = ws._socket.remoteAddress
+        let remoteIp = ws._socket && ws._socket.remoteAddress
+        if (!remoteIp) {
+            // The peer hung up before we got here; Node clears remoteAddress.
+            // This runs outside the message guard, so a throw would be fatal.
+            ws.close(); return
+        }
         if (remoteIp.indexOf('::ffff:') > -1)
             remoteIp = remoteIp.replace('::ffff:', '')
         if (p2p.isBanned(remoteIp)) {
@@ -441,7 +456,8 @@ let p2p = {
         }
         // close connection if we already have this peer ip in our connected sockets
         for (let i = 0; i < p2p.sockets.length; i++)
-            if (p2p.sockets[i]._socket.remoteAddress === ws._socket.remoteAddress
+            if (p2p.sockets[i]._socket
+                && p2p.sockets[i]._socket.remoteAddress === ws._socket.remoteAddress
                 && p2p.sockets[i]._socket.remotePort === ws._socket.remotePort) {
                 ws.close()
                 return
@@ -735,7 +751,7 @@ let p2p = {
                 
                 case MessageType.NEW_TX:
                 // we received a new transaction from a peer
-                    if (p2p.recovering) return
+                    if (p2p.isCatchingUp()) return
                     if (typeof message.d !== 'object' || Array.isArray(message.d))
                         return malformed('invalid NEW_TX payload')
                     let tx = message.d
@@ -768,7 +784,7 @@ let p2p = {
                 case MessageType.BLOCK_CONF_ROUND:
                 // we are receiving a consensus round confirmation
                 // it should come from one of the elected leaders, so let's verify signature
-                    if (p2p.recovering) return
+                    if (p2p.isCatchingUp()) return
                     if (!message.s || typeof message.s !== 'object' || Array.isArray(message.s)
                 || typeof message.s.s !== 'string' || typeof message.s.n !== 'string')
                         return malformed('invalid vote envelope')
@@ -805,7 +821,7 @@ let p2p = {
 
                     consensus.verifySignature(message, function(isValid) {
                         try {
-                            if (!isValid && !p2p.recovering) {
+                            if (!isValid) {
                                 logr.warn('Received wrong consensus signature', message)
                                 malformed('invalid consensus signature')
                                 return
@@ -894,8 +910,16 @@ let p2p = {
                 // (isRateLimited did not include t:8) one peer could drive the
                 // node: each inbound frame became up to N-1 outbound frames.
                     const req = p2p.validateForceFinalizeFetch(message.d)
-                    if (!req)
-                        return malformed('invalid or irrelevant FF_FETCH')
+                    if (!req) {
+                        // R51: an honest peer one block behind asks for a height we
+                        // already applied. That is timing, not an offence: ignore it.
+                        if (Number.isInteger(message.d.height)
+                        && (Array.isArray(message.d.hashes) ? message.d.hashes.length > 0 : !!message.d.hash)) {
+                            logr.cons('FF_FETCH drop: irrelevant request')
+                            break
+                        }
+                        return malformed('invalid FF_FETCH')
+                    }
 
                     let ffServed = false
                     for (const ffHash of req.hashes) {
@@ -949,11 +973,20 @@ let p2p = {
                 // t:9 was not rate limited either: a single peer could amplify
                 // unboundedly, repeating the R17 failure on a different type.
                     const verdict = p2p.validateForceFinalizeBlock(message.d)
-                    if (!verdict.ok)
+                    if (!verdict.ok) {
+                        // R51: a block for another height, or from a miner of an
+                        // epoch we are not in yet, is a peer slightly ahead of or
+                        // behind us. Only a block that is wrong at every height is
+                        // a reason to drop the peer.
+                        if (verdict.stale) {
+                            logr.cons('FF_BLOCK drop ' + String(message.d.hash).substr(0, 8) + ': ' + verdict.reason)
+                            break
+                        }
                         return malformed('invalid FF_BLOCK: ' + verdict.reason)
+                    }
 
                     if (p2p.relayForceFinalizeBlock) p2p.relayForceFinalizeBlock(ws, message)
-                    if (p2p.recovering) {
+                    if (p2p.isCatchingUp()) {
                     // If we are recovering, queue it as a recovered block if the
                     // height is useful; otherwise let normal recovery handle it.
                         if (message.d._id > chain.getLatestBlock()._id)
@@ -966,12 +999,34 @@ let p2p = {
                     break
                 }
                 default:
-                    return malformed('unknown message type ' + message.t)
+                    // A newer node may send types we do not know yet; dropping it
+                    // would split the network during a rolling upgrade.
+                    logr.debug('Ignoring unknown P2P message type ' + message.t)
                 }
             } catch (error) {
                 handlerError(error)
             }
         })
+    },
+    // R52: is this node really catching up, so that it must not mine or vote?
+    //
+    // `recovering` stays set for as long as any peer claims a plausible higher
+    // head. After a genuine catch-up, one silent peer that claims a few blocks
+    // more and reconnects before it is isolated could hold it forever. Production
+    // is therefore gated on blocks actually being applied. Mining or voting while
+    // slightly behind is harmless: both concern our head+1 only, which the rest
+    // of the network has already finalised.
+    isCatchingUp: () => {
+        if (p2p._rollbackPending) return true
+        if (!p2p.recovering) return false
+        if (p2p.applyingBlocks && p2p.applyingBlocks.size > 0) return true
+        const now = Date.now()
+        if (now - p2p.lastRecoveredAt < UNPROVEN_CATCHUP_MS) return true
+        if (now >= p2p.unprovenCooldownUntil) {
+            p2p.unprovenUntil = now + UNPROVEN_CATCHUP_MS
+            p2p.unprovenCooldownUntil = now + UNPROVEN_COOLDOWN_MS
+        }
+        return now < p2p.unprovenUntil
     },
     recover: () => {
         if (!p2p.sockets || p2p.sockets.length === 0) return
@@ -1072,9 +1127,12 @@ let p2p = {
                 events.emit('recover-done', 'info', { head: chain.getLatestBlock()._id })
                 // Let chain.js know a catch-up just finished so its minerWorker
                 // can apply the stale-head grace period before proposing again.
-                chain.markCatchUp()
+                // R52: only if it caught up on something, or a false claim could
+                // keep re-arming that grace period.
+                if (p2p.recoveryProgress) chain.markCatchUp()
             }
             p2p.recovering = false
+            p2p.recoveryProgress = false
             p2p.pendingRequests = null
             return
         }
@@ -1321,7 +1379,8 @@ let p2p = {
                 + ', clearing the recovering marker')
             p2p.recovering = false
             p2p.pendingRequests = null
-            chain.markCatchUp()
+            if (p2p.recoveryProgress) chain.markCatchUp()
+            p2p.recoveryProgress = false
         }
     },
     // Ask every peer for a fresh NODE_STATUS so `node_status.head_block` is not a
@@ -1493,19 +1552,19 @@ let p2p = {
         if (typeof block.hash !== 'string' || !block.hash) return { ok: false, reason: 'no hash' }
         if (!Number.isInteger(block._id)) return { ok: false, reason: 'no height' }
         const head = chain.getLatestBlock()
-        if (!head || !Number.isInteger(head._id)) return { ok: false, reason: 'no head' }
+        if (!head || !Number.isInteger(head._id)) return { ok: false, stale: true, reason: 'no head' }
         // Only head+1 is meaningful: it is the only height that can be validated
         // against our chain, and a block "accepted ahead" would sit unapplied
         // while occupying the relay dedupe (R19).
         if (block._id !== head._id + 1)
-            return { ok: false, reason: 'height ' + block._id + ' != ' + (head._id + 1) }
+            return { ok: false, stale: true, reason: 'height ' + block._id + ' != ' + (head._id + 1) }
         if (typeof block.signature !== 'string' || !block.signature)
             return { ok: false, reason: 'no signature' }
         if (!p2p.verifyBlockSignature(block))
             return { ok: false, reason: 'bad signature' }
         const ladder = chain.leaderLadder(block._id)
         if (!Array.isArray(ladder) || ladder.indexOf(block.miner) === -1)
-            return { ok: false, reason: 'miner not scheduled' }
+            return { ok: false, stale: true, reason: 'miner not scheduled' }
         if (!p2p.blockBodyMatchesHash(block))
             return { ok: false, reason: 'body does not match hash' }
         return { ok: true }
@@ -1741,7 +1800,7 @@ let p2p = {
         // by the recovery path, and touching the dedupe here would drop the
         // genuine re-delivery once we are ready (R19). node_status stays stale on
         // purpose — recover() drives itself from peer status, not from this.
-        if (p2p.recovering) {
+        if (p2p.isCatchingUp()) {
             consensus.round(0, block)
             return
         }
@@ -2314,6 +2373,8 @@ let p2p = {
                 }
             } else {
                 p2p.recoverAttempt = 0
+                p2p.lastRecoveredAt = Date.now()
+                p2p.recoveryProgress = true
                 delete p2p.recoveredBlocks[newBlock._id]
                 p2p.recover()
                 if (p2p.recoveredBlocks[chain.getLatestBlock()._id+1]) 

@@ -21,12 +21,13 @@ module.exports = {
                 if (e)
                     return res.sendStatus(500)
 
+                const circulating = r[0][0] ? r[0][0].total : 0
                 let reply = {
-                    circulating: r[0][0].total
+                    circulating: circulating
                 }
                 if (r[1].length > 0) {
                     reply.unclaimed = r[1][0].total
-                    reply.total = r[0][0].total + r[1][0].total
+                    reply.total = circulating + r[1][0].total
                 }
                 res.send(reply)
             })
