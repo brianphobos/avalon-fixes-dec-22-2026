@@ -79,7 +79,8 @@ const tests = [
     'image-sharp.js',
     'http-hostile-data.js',
     'r50-ff-commit-refusal.js',
-    'r52-catch-up-gate.js'
+    'r52-catch-up-gate.js',
+    'r53-own-block-hash.js'
 ]
 
 let failed = 0

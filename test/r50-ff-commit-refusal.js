@@ -103,5 +103,34 @@ test('a refusal for real conflicting evidence re-arms the round', () => {
     } finally { consensus.scheduleForceFinalize = realSchedule }
 })
 
+test('a returning leader that COMMITted its own block does not block the quorum', () => {
+    reset([candidate(X, ['l3', 'l4', 'l5']), candidate(Y, ['l2'])])
+    consensus._applyForceFinalize(1, consensus.possBlocks[0], 0, ['l2', 'l3', 'l4', 'l5'])
+    assert.strictEqual(applied, 1)
+})
+
+test('a competing block that may already be final is still refused', () => {
+    // Two leaders COMMITted Y and two more have not been heard: 4 of 5 possible.
+    reset([candidate(X), candidate(Y, ['l1', 'l2'])])
+    withTimers(() => consensus._applyForceFinalize(1, consensus.possBlocks[0], 0, ['l3']))
+    assert.strictEqual(applied, 0, 'commit signers plus unheard leaders')
+    // Every supporter also COMMITted Y before it asked for X.
+    reset([candidate(X), candidate(Y, ['l1', 'l2', 'l3', 'l4'])])
+    withTimers(() => consensus._applyForceFinalize(1, consensus.possBlocks[0], 0, ['l1', 'l2', 'l3', 'l4']))
+    assert.strictEqual(applied, 0, 'commit quorum')
+})
+
+test('R46: a vote is counted for the block the sender put first, not the best one we hold', () => {
+    reset([candidate(Y)])
+    consensus.getActiveLeaderKey = () => 'pub'
+    consensus.ffProposals = { height: 1, proposals: { y: candidate(Y) }, respondents: {}, respondentTs: {} }
+    const message = { t: 7, d: { height: 1, hashes: ['x', 'y'] }, s: { n: 'l4', s: 'sig' } }
+    consensus.handleForceFinalizeProposal(message)
+    assert.deepStrictEqual(consensus.ffProposals.respondents, {}, 'X is not known yet')
+    consensus.possBlocks.push(candidate(X))
+    consensus.handleForceFinalizeProposal(message)
+    assert.deepStrictEqual(consensus.ffProposals.respondents, { l4: 'x' })
+})
+
 console.log('\n' + (failed === 0 ? 'ALL PASS' : failed + ' FAILED') + ' (' + passed + ' passed, ' + failed + ' failed)')
 process.exit(failed === 0 ? 0 : 1)

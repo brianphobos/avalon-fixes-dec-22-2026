@@ -1573,16 +1573,14 @@ let consensus = {
         // capped at maxCandidates) and only gossips, it never votes.
         if (senderHashes.length > 0 && p2p && p2p.broadcast)
             consensus.requestForceFinalizeBlocks(message.d.height, senderHashes)
-        if (!hash && senderHashes.length > 0) {
-            // Pick best local match from the sender's candidate list
-            const local = consensus.possBlocks.filter(pb =>
-                pb.block._id === message.d.height
-                && senderHashes.indexOf(pb.block.hash) !== -1
-            )
-            local.sort((a, b) => chain.compareBlockRank(chain.deriveBlockRank(a.block), chain.deriveBlockRank(b.block)))
-            hash = local[0] && local[0].block.hash
-        }
-        if (!hash) return
+        // R46: the sender lists its candidates best-ranked first, and the first is
+        // the one it votes for. Do not substitute the best candidate WE hold: a
+        // leader that had just restarted knew only its own block, counted every
+        // peer as voting for it, and reached a quorum on that block while the
+        // peers reached one on another. If we lack the block it is fetched below
+        // and the vote counts when the proposal is repeated.
+        if (!hash) hash = senderHashes[0]
+        if (typeof hash !== 'string' || !hash) return
 
         // Only accept votes for blocks we actually have locally
         if (!consensus.ffProposals.proposals[hash])
@@ -2102,7 +2100,7 @@ let consensus = {
         // Find the block for bestHash
         const bestBlock = allCandidates.find(c => c.block.hash === bestHash)
         if (!bestBlock)
-            logr.error('FF resolve: best hash ' + String(bestHash).substr(0, 8) + ' not found among candidates, using local winner')
+            logr.error('FF resolve: best hash ' + String(bestHash).substr(0, 8) + ' not found among candidates')
         
 
         if (hasQuorum) {
@@ -2110,7 +2108,14 @@ let consensus = {
                 logr.info('Anti-fork: quorum selected ' + height + '#' + String(bestBlock.block.hash).substr(0, 8) + ' by ' + bestBlock.block.miner + ' (local was ' + allCandidates[0].block.miner + ')')
             
             consensus.ffProposals = null
-            consensus._applyForceFinalize(height, bestBlock || allCandidates[0], candidateRetry)
+            // Never apply another block than the one the quorum voted for.
+            if (!bestBlock) {
+                consensus.finalizing = false
+                consensus.scheduleForceFinalize()
+                return
+            }
+            consensus._applyForceFinalize(height, bestBlock, candidateRetry,
+                respondentsByHash[bestHash].filter(name => eligibleSet.has(name)))
             return
         }
 
@@ -2198,7 +2203,8 @@ let consensus = {
             consensus._applyForceFinalize(height, bestBlock || allCandidates[0], candidateRetry)
         }
     },
-    _applyForceFinalize: (height, winner, retryCount) => {
+    // `supporters`: eligible leaders that voted for `winner` in this round.
+    _applyForceFinalize: (height, winner, retryCount, supporters) => {
         if (!winner || !winner.block) {
             logr.error('Force finalize has no valid winner for height ' + height + ', skipping')
             consensus.finalizing = false
@@ -2207,7 +2213,19 @@ let consensus = {
         // R45: never apply a block that contradicts non-movable COMMIT evidence
         // or the local finality floor.
         const eligibleAtHeight = consensus.eligibleLeaders(height)
+        // R50: a competing block matters only if it can have been finalised
+        // somewhere, that is if the leaders known to have COMMITted it, plus those
+        // that are not asking for `winner`, make a quorum. Refusing on a single
+        // COMMIT froze the chain for good: a leader that comes back during a halt
+        // proposes and COMMITs its own block, and all five leaders online could
+        // not agree again. Without supporters every COMMIT is still a conflict.
         const commitConflicts = consensus._commitConflictsAt(height, winner.block.hash, eligibleAtHeight)
+            .filter(c => {
+                if (!Array.isArray(supporters) || supporters.length === 0) return true
+                const possible = eligibleAtHeight.filter(name =>
+                    c.signers.indexOf(name) !== -1 || supporters.indexOf(name) === -1)
+                return possible.length >= consensusQuorum.blockQuorum(eligibleAtHeight.length, config.quorumMin)
+            })
         if (commitConflicts.length > 0
         || (consensus._localFinalizedHeight === height && consensus._localFinalizedHash
             && consensus._localFinalizedHash !== winner.block.hash)) {

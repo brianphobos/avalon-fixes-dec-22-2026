@@ -1748,7 +1748,10 @@ let chain = {
         else if (config.blockHashSerialization === 2) {
             let clonedBlock
             if (deleteExisting) {
-                clonedBlock = cloneDeep(block)
+                // R53: clone-deep returns class instances as they are, so for a
+                // block this node mined itself the deletes below removed the hash
+                // and signature from the block it was proposing.
+                clonedBlock = Object.assign({}, block)
                 delete clonedBlock.hash
                 delete clonedBlock.signature
             }
