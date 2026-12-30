@@ -25,6 +25,19 @@ if (currentNodeV < 24) {
     process.exit(1)
 } else logr.info('Correctly using NodeJS v'+process.versions.node)
 
+// Own-leaders fork: refuse to start with a placeholder or malformed fixed
+// leader key. A node that cannot verify the fork's leader keys would reject
+// every block after 13,320,067, and one that skipped the check could accept
+// blocks signed by nobody.
+for (const h of chain.fixedLeadersKeys()) {
+    const err = chain.checkFixedLeaders(config.history[h].fixedLeaders)
+    if (err) {
+        logr.fatal('fixedLeaders at block ' + h + ': ' + err
+            + '. Fill in the leader keys in src/config.js before starting.')
+        process.exit(1)
+    }
+}
+
 // R39: validate the persistence timeouts at startup, so a bad PERSIST_MAX_MS
 // (NaN/0/negative) or a clamped socket timeout is visible before the first
 // write instead of silently becoming an unbounded Mongo operation.
@@ -95,10 +108,10 @@ mongo.init(async function(state) {
         logr.info('Resuming interrupted rebuild from block ' + rebuildResumeBlock)
         config = require('./config').read(rebuildResumeBlock - 1)
         chain.restoredBlocks = block._id
-        let blkScheduleStart = rebuildResumeBlock-1 - (rebuildResumeBlock-1)%config.leaders
+        let blkScheduleStart = chain.scheduleAnchorFor(rebuildResumeBlock-1)
         if (!blocks.isOpen)
             mongo.fillInMemoryBlocks(() =>
-                db.collection('blocks').findOne({_id:rebuildResumeBlock-1 - (rebuildResumeBlock-1)%config.leaders}).then(b => {
+                db.collection('blocks').findOne({_id:blkScheduleStart}).then(b => {
                     chain.schedule = chain.minerSchedule(b)
                     chain.saveSchedule()
                     startRebuild(rebuildResumeBlock)
@@ -281,7 +294,7 @@ function startDaemonAfterLeaderHealth() {
     // next rotation, and every restart recomputed. chain.persistedScheduleMatches
     // accepts the file when its anchor is the epoch start, which is exactly the
     // block minerSchedule() would be recomputed from below.
-    const epochStart = head._id - (head._id % config.leaders)
+    const epochStart = chain.scheduleAnchorFor(head._id)
     const persistedUsable = chain.persistedScheduleMatches(head._id, persisted)
     if (persistedUsable) {
         chain.schedule = persisted.schedule

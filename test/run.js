@@ -81,7 +81,8 @@ const tests = [
     'r50-ff-commit-refusal.js',
     'r52-catch-up-gate.js',
     'r53-own-block-hash.js',
-    'r54-repeat-votes.js'
+    'r54-repeat-votes.js',
+    'own-leaders-fork.js'
 ]
 
 let failed = 0

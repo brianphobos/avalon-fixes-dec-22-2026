@@ -68,6 +68,24 @@ const overlay = {
     },
 }
 
+// Own-leaders fork: the mainnet history carries the fixedLeaders entry at
+// 13,320,067 with launch placeholders, and a node refuses to start with those.
+// The testnet never reaches that height; clear it so nodes start.
+overlay.history[13320067] = { fixedLeaders: null }
+
+// Own-leaders drill (F1): when the drill has written a fork file to the shared
+// volume, every node started from now on runs the fork at that height. A node
+// started with FORK_IGNORE=1 behaves like a node that was never upgraded.
+const forkFile = process.env.FORK_LEADERS_FILE || '/avalon/config/testnet-keys/fork-leaders.json'
+if (process.env.FORK_IGNORE !== '1' && fs.existsSync(forkFile)) {
+    const fork = JSON.parse(fs.readFileSync(forkFile, 'utf8'))
+    if (!Number.isInteger(fork.height) || !Array.isArray(fork.leaders))
+        throw new Error('bad fork file ' + forkFile)
+    overlay.history[fork.height] = Object.assign({}, overlay.history[fork.height] || {},
+        { fixedLeaders: fork.leaders })
+    console.log('Own-leaders fork at block ' + fork.height + ': ' + fork.leaders.map(l => l.name).join(','))
+}
+
 const dir = path.dirname(overlayPath)
 if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
 

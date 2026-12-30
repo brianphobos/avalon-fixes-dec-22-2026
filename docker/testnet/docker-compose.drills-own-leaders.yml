@@ -1,0 +1,115 @@
+# Own-leaders fork drill (F1). Phase-2 overlay, used by drills/F1-own-leaders-fork.sh
+# AFTER the drill net has halted: it adds two fixed leaders (fork4, fork5) whose
+# accounts exist on chain but have no leader key, and gives the five fixed
+# leaders a full PEERS mesh, so the fork net does not depend on the bootstrap
+# hub (the bootstrap keeps running the old rules, like a node that was never
+# upgraded). fork5 also peers with it, so the old node sees the fork blocks.
+#
+#   docker compose -p avalon-drills -f docker-compose.yml -f docker-compose.drills.yml \
+#     -f docker-compose.drills-own-leaders.yml up -d miner5 standby1 standby2 fork4 fork5
+
+services:
+  miner5:
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    environment:
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
+      - AUTO_ROLLBACK=0
+  standby1:
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    environment:
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
+      - AUTO_ROLLBACK=0
+  standby2:
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    environment:
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
+      - AUTO_ROLLBACK=0
+
+  fork4:
+    build:
+      context: ../..
+      dockerfile: docker/testnet/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    hostname: fork4
+    container_name: avalon-drills-fork4
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    ports:
+      - "4209:3001"
+      - "7209:6001"
+    volumes:
+      - ../../src:/avalon/src
+      - ./scripts:/avalon/scripts:ro
+      - ../../scripts:/avalon/project-scripts:ro
+      - testnet_config:/avalon/config/testnet-keys
+    environment:
+      - CONFIG_OVERLAY=/avalon/config/testnet-keys/drills-overlay.json
+      - P2P_MSG_RATE_MAX=1000
+      - HTTP_PORT=3001
+      - HTTP_HOST=0.0.0.0
+      - P2P_PORT=6001
+      - DB_NAME=avalon_fork4
+      - DB_URL=mongodb://mongodb:27017
+      - NODE_OWNER=fork4
+      - NODE_OWNER_PUB=
+      - NODE_OWNER_PRIV=
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
+      - LOG_LEVEL=cons
+      - NO_DISCOVERY=1
+      - MAX_PEERS=20
+      - WARMUP_ACCOUNTS=1000
+      - WARMUP_CONTENTS=0
+      - ADMIN_ALLOW_ANONYMOUS=1
+      - AUTO_ROLLBACK=0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    command: ["bash", "/avalon/scripts/testnet-miner.sh"]
+
+  fork5:
+    build:
+      context: ../..
+      dockerfile: docker/testnet/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    hostname: fork5
+    container_name: avalon-drills-fork5
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    ports:
+      - "4210:3001"
+      - "7210:6001"
+    volumes:
+      - ../../src:/avalon/src
+      - ./scripts:/avalon/scripts:ro
+      - ../../scripts:/avalon/project-scripts:ro
+      - testnet_config:/avalon/config/testnet-keys
+    environment:
+      - CONFIG_OVERLAY=/avalon/config/testnet-keys/drills-overlay.json
+      - P2P_MSG_RATE_MAX=1000
+      - HTTP_PORT=3001
+      - HTTP_HOST=0.0.0.0
+      - P2P_PORT=6001
+      - DB_NAME=avalon_fork5
+      - DB_URL=mongodb://mongodb:27017
+      - NODE_OWNER=fork5
+      - NODE_OWNER_PUB=
+      - NODE_OWNER_PRIV=
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001,ws://bootstrap:6001
+      - LOG_LEVEL=cons
+      - NO_DISCOVERY=1
+      - MAX_PEERS=20
+      - WARMUP_ACCOUNTS=1000
+      - WARMUP_CONTENTS=0
+      - ADMIN_ALLOW_ANONYMOUS=1
+      - AUTO_ROLLBACK=0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    command: ["bash", "/avalon/scripts/testnet-miner.sh"]

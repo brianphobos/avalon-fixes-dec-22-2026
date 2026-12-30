@@ -831,7 +831,7 @@ let chain = {
             txHistory.processBlock(block)
 
             // if block id is mult of n leaders, reschedule next n blocks
-            if (block._id % config.leaders === 0) {
+            if (chain.isScheduleAnchor(block._id)) {
                 chain.schedule = chain.minerSchedule(block)
                 chain.saveSchedule()
             }
@@ -1060,6 +1060,24 @@ let chain = {
             cb(false); return
         }
 
+        // Own-leaders fork: a fixed leader signs with the key in the fork
+        // config, not the account's on-chain leader key (racecar, pranks and
+        // hotties have none). Anyone outside the list cannot produce.
+        const fixed = chain.fixedLeadersAt(newBlock._id - 1)
+        if (fixed) {
+            const entry = fixed.find(l => l.name === newBlock.miner)
+            let ok = false
+            if (entry && typeof newBlock.signature === 'string')
+                try {
+                    ok = secp256k1.ecdsaVerify(bs58.decode(newBlock.signature),
+                        Buffer.from(newBlock.hash, 'hex'), bs58.decode(entry.pub))
+                } catch (e) { ok = false }
+            if (!ok) {
+                logr.error('invalid miner signature (fixed leaders)')
+                cb(false); return
+            }
+            cb(true); return
+        }
         // finally, verify the signature of the miner
         chain.isValidSignature(newBlock.miner, null, newBlock.hash, newBlock.signature, function(legitUser) {
             if (!legitUser) {
@@ -1343,10 +1361,26 @@ let chain = {
             const s = chain.schedule.shuffle[(height - 1) % L]
             if (s && s.name && out.indexOf(s.name) === -1) out.push(s.name)
         }
+        // Own-leaders fork: only members of the fixed list may produce. Recent
+        // miners outside it (the old leaders, right after the fork) are not
+        // backups, and the members that have not produced recently are added
+        // after the recent ones, in schedule order, so a fixed leader that is
+        // down at the fork height can always be covered by the others.
+        const fixed = chain.fixedLeadersAt(height - 1)
+        const members = fixed ? fixed.map(l => l.name) : null
         for (let i = 1; i <= L; i++) {
             const b = chain.recentBlocks[chain.recentBlocks.length - i]
             if (!b || !b.miner) break
+            if (members && members.indexOf(b.miner) === -1) continue
             if (out.indexOf(b.miner) === -1) out.push(b.miner)
+        }
+        if (members) {
+            const shuffle = chain.schedule && Array.isArray(chain.schedule.shuffle) ? chain.schedule.shuffle : []
+            const start = (height - 1) % L
+            for (let i = 0; i < shuffle.length; i++) {
+                const s = shuffle[(start + i) % shuffle.length]
+                if (s && s.name && members.indexOf(s.name) !== -1 && out.indexOf(s.name) === -1) out.push(s.name)
+            }
         }
         return out
     },
@@ -1392,7 +1426,7 @@ let chain = {
         if (!block || !Number.isInteger(block._id)) return false
         const schedAnchor = chain.schedule && chain.schedule.block
             && Number.isInteger(chain.schedule.block._id) ? chain.schedule.block._id : null
-        const epochStart = block._id - (block._id % config.leaders)
+        const epochStart = chain.scheduleAnchorFor(block._id - 1)
         if (schedAnchor !== epochStart) return false
         const tip = chain.recentBlocks && chain.recentBlocks[chain.recentBlocks.length - 1]
         if (!tip || tip._id !== block._id - 1) return false
@@ -1484,7 +1518,7 @@ let chain = {
     persistedScheduleMatches: (headId, persisted) => {
         if (!persisted || !persisted.schedule || !persisted.schedule.shuffle) return false
         if (!Number.isInteger(headId)) return false
-        const epochStart = headId - (headId % config.leaders)
+        const epochStart = chain.scheduleAnchorFor(headId)
         if (Number.isInteger(persisted.anchor)) return persisted.anchor === epochStart
         return persisted.height === headId
     },
@@ -1511,6 +1545,92 @@ let chain = {
         }
     },
 
+
+    // === Own-leaders fork (13,320,067) ===
+    //
+    // `fixedLeaders` is a chain rule in config.history: from the height of the
+    // history entry that sets it, the leader rotation is that fixed list of
+    // { name, pub } instead of the top-N approval ranking. The `pub` is the
+    // leader key used for block signatures and consensus votes. An entry that
+    // sets `fixedLeaders: null` (a later fork) goes back to vote ranking.
+    //
+    // A history height that sets or clears `fixedLeaders` is also a schedule
+    // anchor: the rotation is regenerated right after that block, even in the
+    // middle of an epoch, so the fork does not have to wait for the next
+    // `height % leaders === 0` boundary (13,320,067 is not one).
+    fixedLeadersKeys: () => {
+        const hist = config && config.history
+        if (!hist || typeof hist !== 'object') return []
+        return Object.keys(hist).map(Number)
+            .filter(k => Number.isInteger(k) && hist[k] && Object.prototype.hasOwnProperty.call(hist[k], 'fixedLeaders'))
+            .sort((a, b) => a - b)
+    },
+    // The fixed list that governs the schedule generated from block `h`
+    // (i.e. heights h+1 onward), or null when the rotation is vote-based.
+    fixedLeadersAt: (h) => {
+        if (!Number.isInteger(h)) return null
+        const keys = chain.fixedLeadersKeys()
+        let value = null
+        for (let i = 0; i < keys.length; i++)
+            if (keys[i] <= h) value = config.history[keys[i]].fixedLeaders
+            else break
+        if (!Array.isArray(value) || value.length === 0) return null
+        return value
+    },
+    // Is a fixedLeaders list well formed? Used at startup so a node never runs
+    // with a placeholder or malformed leader key.
+    checkFixedLeaders: (list) => {
+        if (list === null) return null
+        if (!Array.isArray(list) || list.length === 0) return 'fixedLeaders must be a non-empty array or null'
+        const seen = {}
+        for (let i = 0; i < list.length; i++) {
+            const l = list[i]
+            if (!l || typeof l.name !== 'string' || !l.name) return 'entry ' + i + ' has no name'
+            if (seen[l.name]) return 'duplicate leader ' + l.name
+            seen[l.name] = true
+            try {
+                const raw = bs58.decode(l.pub)
+                if (!secp256k1.publicKeyVerify(raw)) throw new Error('bad key')
+            } catch (e) {
+                return 'leader ' + l.name + ' has an invalid pub key: ' + l.pub
+            }
+        }
+        return null
+    },
+    isScheduleAnchor: (id) => {
+        if (!Number.isInteger(id)) return false
+        if (id % config.leaders === 0) return true
+        return chain.fixedLeadersKeys().indexOf(id) !== -1
+    },
+    // The block the schedule in force at `headId` was generated from.
+    scheduleAnchorFor: (headId) => {
+        const epochStart = headId - (headId % config.leaders)
+        let anchor = epochStart
+        const keys = chain.fixedLeadersKeys()
+        for (let i = 0; i < keys.length; i++)
+            if (keys[i] > epochStart && keys[i] <= headId && keys[i] > anchor) anchor = keys[i]
+        return anchor
+    },
+    // Leader objects for a fixed list, in the shape minerSchedule() expects.
+    // Jailed leaders are left out once the jail filter is active, exactly as
+    // for the vote-ranked set; if that would leave nobody, the full list is
+    // used so the chain cannot deadlock on its own fork rule.
+    fixedLeaderSet: (list, headHeight) => {
+        const all = list.map(l => {
+            const acc = (typeof cache !== 'undefined' && cache.accounts && cache.accounts[l.name]) || {}
+            return {
+                name: l.name,
+                pub: acc.pub,
+                pub_leader: l.pub,
+                balance: acc.balance || 0,
+                approves: acc.approves || [],
+                node_appr: acc.node_appr || 0
+            }
+        })
+        if (!config.canonicalLeaderOrder || !chain.jailFilterActiveAt(headHeight)) return all
+        const notJailed = all.filter(l => !leaderHealth.isJailed(l.name, headHeight))
+        return notJailed.length ? notJailed : all
+    },
     // Leader rotation set for the current epoch.
     // Layer S: uses generateLeaders() (approval order, top N).
     // Layer H: canonical order (node_appr desc, name asc), jail filter, and
@@ -1553,6 +1673,8 @@ let chain = {
     // head-relative behaviour.
     activeLeaderSet: (height) => {
         const headHeight = Number.isInteger(height) ? height : chain.getLatestBlock()._id
+        const fixed = chain.fixedLeadersAt(headHeight)
+        if (fixed) return chain.fixedLeaderSet(fixed, headHeight)
         if (!config.canonicalLeaderOrder || !chain.jailFilterActiveAt(headHeight))
             return chain.filterMaster(chain.generateLeaders(true, false, config.leaders, 0), headHeight)
 
@@ -1586,6 +1708,7 @@ let chain = {
     // are not jailed. Exposed via /consensus and used at epoch boundaries.
     standbyLeaderSet: () => {
         const headHeight = chain.getLatestBlock()._id
+        if (chain.fixedLeadersAt(headHeight)) return []
         if (!config.canonicalLeaderOrder || !chain.jailFilterActiveAt(headHeight)) return []
         const need = config.leaders
         const standbyCount = config.leaderStandbys || 0
@@ -1606,7 +1729,13 @@ let chain = {
         let rand = parseInt('0x'+hash.substr(hash.length-config.leaderShufflePrecision))
         if (!p2p.recovering)
             logr.debug('Generating schedule... NRNG: ' + rand)
-        let miners = chain.activeLeaderSet()
+        // Own-leaders fork: the schedule generated from `block` covers heights
+        // block._id+1.., so the fixed list is looked up at block._id (the head
+        // may still be the previous block when this runs).
+        const fixed = chain.fixedLeadersAt(block._id)
+        let miners = fixed
+            ? chain.fixedLeaderSet(fixed, chain.getLatestBlock() ? chain.getLatestBlock()._id : block._id)
+            : chain.activeLeaderSet()
         miners = miners.sort(function(a,b) {
             if(a.name < b.name) return -1
             if(a.name > b.name) return 1
@@ -2084,7 +2213,7 @@ let chain = {
                     writeInterval = 10000
 
                 cache.processRebuildOps(() => {
-                    if (blockToRebuild._id % config.leaders === 0) {
+                    if (chain.isScheduleAnchor(blockToRebuild._id)) {
                         chain.schedule = chain.minerSchedule(blockToRebuild)
                         chain.saveSchedule()
                     }

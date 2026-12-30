@@ -134,7 +134,14 @@ const FIX_HEIGHT = 13377670
 test('the corrective height is an epoch boundary like every other fork', () => {
     assert.ok(heights.indexOf(FIX_HEIGHT) !== -1, 'the fork must exist in history')
     assert.strictEqual(FIX_HEIGHT % 5, 0, 'fork heights are multiples of `leaders`')
-    for (const h of heights) assert.strictEqual(h % 5, 0, 'fork ' + h + ' must be an epoch boundary')
+    // Exception: a height that only sets `fixedLeaders` (the own-leaders fork
+    // at 13,320,067) is its own schedule anchor (chain.isScheduleAnchor), so it
+    // does not need to sit on an epoch boundary. It must carry nothing else.
+    for (const h of heights) {
+        const keys = Object.keys(config.history[h])
+        if (keys.length === 1 && keys[0] === 'fixedLeaders') continue
+        assert.strictEqual(h % 5, 0, 'fork ' + h + ' must be an epoch boundary')
+    }
 })
 
 test('one block before it, the 241,600 policy still stands', () => {

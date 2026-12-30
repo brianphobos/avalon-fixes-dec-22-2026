@@ -263,6 +263,24 @@ let config = {
                 28: 0
             }
         },
+        // Own-leaders fork (Brian, 2026-12-30). The chain has been halted at
+        // 13,320,067 since 2026-06-27 and the elected leaders cannot restart
+        // it. From the schedule generated right after block 13,320,067 (so
+        // from block 13,320,068 on), the leader rotation is this fixed list
+        // instead of the top-5 vote ranking. Votes keep being recorded; a later
+        // fork that sets `fixedLeaders: null` returns to vote ranking.
+        // `pub` is each leader's block/vote signing key. brianphobos and
+        // tunnel keep their current on-chain leader keys. The REPLACE_ values
+        // must be filled before launch: a node refuses to start with them.
+        13320067: {
+            fixedLeaders: [
+                { name: 'brianphobos', pub: 'npBxNF3DQGGiJmKwpegpJhisQVwWj8DEBhbxmzwENX8j' },
+                { name: 'tunnel', pub: 'sRbPMBQk1GW1QFoy2m9PDjK89Vna5GMfvKzbY3tuZ2v8' },
+                { name: 'racecar', pub: 'REPLACE_WITH_RACECAR_LEADER_PUB' },
+                { name: 'pranks', pub: 'REPLACE_WITH_PRANKS_LEADER_PUB' },
+                { name: 'hotties', pub: 'REPLACE_WITH_HOTTIES_LEADER_PUB' }
+            ]
+        },
         // Hard fork at 13,325,000 (just above the resume head 13,320,067, ~4 h after
         // the resume; moved down from 13,925,000 while the chain is halted):
         // - forceFinalize: enables anti-fork safety net if consensus stalls
@@ -358,7 +376,10 @@ let config = {
         }
         if (typeof cache !== 'undefined' && cache.state && cache.state[1]) {
             let govConfig = cache.state[1]
+            // fixedLeaders (own-leaders fork) is a hard-fork rule only: it can
+            // never be changed by a governance proposal.
             let allowedKeys = Object.values(config.history).flatMap(h => Object.keys(h))
+                .filter(k => k !== 'fixedLeaders')
             allowedKeys.push('_id')
             Object.keys(govConfig).forEach(k => {
                 const override = govConfig[k]
