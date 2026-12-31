@@ -3,7 +3,7 @@
 # accounts exist on chain but have no leader key, and gives the five fixed
 # leaders a full PEERS mesh, so the fork net does not depend on the bootstrap
 # hub (the bootstrap keeps running the old rules, like a node that was never
-# upgraded). fork5 also peers with it, so the old node sees the fork blocks.
+# upgraded). fork4 and fork5 also peer with it, so the old node sees the fork blocks.
 #
 #   docker compose -p avalon-drills -f docker-compose.yml -f docker-compose.drills.yml \
 #     -f docker-compose.drills-own-leaders.yml up -d miner5 standby1 standby2 fork4 fork5
@@ -15,18 +15,24 @@ services:
     environment:
       - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
       - AUTO_ROLLBACK=0
+      # mainnet ships with the halt breaker off from 13,325,000 (R45)
+      - HALT_BREAKER=0
   standby1:
     stop_signal: SIGINT
     stop_grace_period: 60s
     environment:
       - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
       - AUTO_ROLLBACK=0
+      # mainnet ships with the halt breaker off from 13,325,000 (R45)
+      - HALT_BREAKER=0
   standby2:
     stop_signal: SIGINT
     stop_grace_period: 60s
     environment:
       - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
       - AUTO_ROLLBACK=0
+      # mainnet ships with the halt breaker off from 13,325,000 (R45)
+      - HALT_BREAKER=0
 
   fork4:
     build:
@@ -58,7 +64,7 @@ services:
       - NODE_OWNER=fork4
       - NODE_OWNER_PUB=
       - NODE_OWNER_PRIV=
-      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001
+      - PEERS=ws://miner5:6001,ws://standby1:6001,ws://standby2:6001,ws://fork4:6001,ws://fork5:6001,ws://bootstrap:6001
       - LOG_LEVEL=cons
       - NO_DISCOVERY=1
       - MAX_PEERS=20
@@ -66,6 +72,8 @@ services:
       - WARMUP_CONTENTS=0
       - ADMIN_ALLOW_ANONYMOUS=1
       - AUTO_ROLLBACK=0
+      # mainnet ships with the halt breaker off from 13,325,000 (R45)
+      - HALT_BREAKER=0
     depends_on:
       mongodb:
         condition: service_healthy
@@ -109,6 +117,8 @@ services:
       - WARMUP_CONTENTS=0
       - ADMIN_ALLOW_ANONYMOUS=1
       - AUTO_ROLLBACK=0
+      # mainnet ships with the halt breaker off from 13,325,000 (R45)
+      - HALT_BREAKER=0
     depends_on:
       mongodb:
         condition: service_healthy

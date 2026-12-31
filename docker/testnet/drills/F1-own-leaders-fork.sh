@@ -44,6 +44,15 @@ wait_height() { # node target timeout_s
 stop_int() { for n in "$@"; do docker kill -s INT "avalon-drills-$n" >/dev/null 2>&1; done
     for n in "$@"; do for i in $(seq 1 30); do
         docker ps --format '{{.Names}}' | grep -qx "avalon-drills-$n" || break; sleep 2; done; done; }
+old_consistent() { # the old-rules node may follow blocks that are valid under both
+    # rule sets (made by a leader in both lists), but must never hold a different one
+    local oh; oh=$(height bootstrap); local h
+    for h in $(seq "$H" "$oh"); do
+        [ "$(bhash bootstrap "$h")" = "$(bhash "${FIXED[0]}" "$h")" ] || { echo "old node differs at $h"; return 1; }
+    done
+    echo "old node at $oh (H=$H), every block identical to the fork chain"
+    return 0
+}
 agree_at() { # height nodes...
     local h=$1; shift; local ref=""; local n
     for n in "$@"; do
@@ -115,8 +124,7 @@ done
 [ $f4 -gt 0 ] && [ $f5 -gt 0 ] && ok "fork4 made $f4, fork5 made $f5 blocks with config-only keys" || bad "fork4=$f4 fork5=$f5"
 log "miners H-2..H+6: $(for h in $(seq $((H-2)) $((H+6))); do printf '%s ' "$(bminer miner5 $h)"; done)"
 api miner5 schedule | jq -c '[.shuffle[].name]' 2>/dev/null
-OLDH=$(height bootstrap)
-[ "$OLDH" = "$H" ] && ok "old-rules node stays at H=$H (refuses fork blocks)" || bad "old node moved to $OLDH"
+old_consistent && ok "old-rules node did not fork" || bad "old-rules node forked"
 docker ps --format '{{.Names}}' | grep -qx $B && ok "old node still running" || bad "old node crashed"
 
 log "== Phase 5: two fixed leaders drop together =="
@@ -140,7 +148,7 @@ if wait_height miner5 $((R0+30)) 300; then ok "chain resumed after full restart 
 sleep 10
 T=$(( $(height miner5) - 3 ))
 agree_at $T "${FIXED[@]}" && ok "all five agree at $T after the restart" || bad "disagreement at $T after the restart"
-[ "$(height bootstrap)" = "$H" ] && ok "old node still at H" || bad "old node moved"
+old_consistent && ok "old-rules node still has no different block" || bad "old-rules node forked"
 
 echo
 [ $FAILS -eq 0 ] && echo "F1 PASSED" || echo "F1 FAILED ($FAILS)"

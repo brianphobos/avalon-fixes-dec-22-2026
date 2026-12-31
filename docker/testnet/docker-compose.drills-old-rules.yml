@@ -1,0 +1,39 @@
+# Own-leaders drill F2: move the drill net's Layer S/H rules (jail, lastTurn
+# quorum, force-finalize) from block 10 to F2_RULES_HEIGHT, so the fork starts
+# under the old rules like mainnet (13,320,068 < 13,325,000) and crosses into
+# the new ones later. Every node must use the same value (shared overlay).
+
+services:
+  bootstrap:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  setup:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  miner1:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  miner2:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  miner3:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  miner4:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  miner5:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  standby1:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  standby2:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  fork4:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}
+  fork5:
+    environment:
+      - LAYER_SH_HEIGHT=${F2_RULES_HEIGHT:-300}

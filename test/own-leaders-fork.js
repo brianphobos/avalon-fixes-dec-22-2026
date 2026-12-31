@@ -79,12 +79,12 @@ function setupAccounts() {
 
 console.log('=== Own-leaders fork ===')
 
-test('real config: the fork entry exists at 13,320,067 and holds the 5 accounts', () => {
+test('real config: the fork entry exists at 13,320,067 and holds the 3 accounts', () => {
     // read the file again without the test overrides
     delete require.cache[require.resolve('../src/config')]
     const fresh = require('../src/config')
     const list = fresh.history[K].fixedLeaders
-    assert.deepStrictEqual(list.map(l => l.name), names)
+    assert.deepStrictEqual(list.map(l => l.name), ['brianphobos', 'tunnel', 'racecar'])
     // brianphobos and tunnel keep their on-chain leader keys
     assert.strictEqual(list[0].pub, 'npBxNF3DQGGiJmKwpegpJhisQVwWj8DEBhbxmzwENX8j')
     assert.strictEqual(list[1].pub, 'sRbPMBQk1GW1QFoy2m9PDjK89Vna5GMfvKzbY3tuZ2v8')
@@ -176,6 +176,44 @@ test('ladder before the fork is unchanged (recent miners only)', () => {
     chain.schedule = { block: { _id: 13320065 }, shuffle: ['fasolo97', 'brianphobos', 'wiljman76', '2wagyu4ever', 'crypt0inf0'].map(n => ({ name: n })) }
     const ladder = chain.leaderLadder(K)
     assert.deepStrictEqual(ladder, ['brianphobos', 'crypt0inf0', 'fasolo97', '2wagyu4ever'])
+})
+
+test('3-name list: 5 slots filled by repeating, ladder holds the 3, quorum needs all 3', () => {
+    const three = fixedList.slice(0, 3)
+    const saved = realConfig.history[K]
+    realConfig.history[K] = { fixedLeaders: three }
+    try {
+        setupAccounts()
+        chain.getLatestBlock = () => ({ _id: K - 1 })
+        chain.schedule = chain.minerSchedule({ _id: K, hash: 'ab12cd34ef56' })
+        const slots = chain.schedule.shuffle.map(l => l.name)
+        assert.strictEqual(slots.length, 5)
+        assert.deepStrictEqual([...new Set(slots)].sort(), three.map(l => l.name).sort())
+        chain.recentBlocks = ['2wagyu4ever', 'fasolo97', 'brianphobos'].map((m, i) => ({ _id: K - 2 + i, miner: m }))
+        for (let h = K + 1; h <= K + 10; h++) {
+            const ladder = chain.leaderLadder(h)
+            assert.deepStrictEqual([...ladder].sort(), three.map(l => l.name).sort(), 'ladder at ' + h)
+        }
+        const q = require('../src/consensusQuorum')
+        assert.strictEqual(q.blockQuorum(3, 3), 3)
+        assert.strictEqual(q.blockQuorum(4, 3), 3)
+        assert.strictEqual(q.blockQuorum(5, 3), 4)
+    } finally {
+        realConfig.history[K] = saved
+    }
+})
+
+test('a later fork with a 4-name list takes over at its own height (adding a leader)', () => {
+    const H4 = 13450002
+    realConfig.history[H4] = { fixedLeaders: fixedList.slice(0, 4) }
+    try {
+        assert.strictEqual(chain.fixedLeadersAt(H4 - 1).length, 5)
+        assert.strictEqual(chain.fixedLeadersAt(H4).length, 4)
+        assert.ok(chain.isScheduleAnchor(H4))
+        assert.strictEqual(chain.scheduleAnchorFor(H4 + 1), H4)
+    } finally {
+        delete realConfig.history[H4]
+    }
 })
 
 function signedBlock(miner, signer, id) {

@@ -269,16 +269,19 @@ let config = {
         // from block 13,320,068 on), the leader rotation is this fixed list
         // instead of the top-5 vote ranking. Votes keep being recorded; a later
         // fork that sets `fixedLeaders: null` returns to vote ranking.
+        // Three leaders (Brian, 2026-12-31). `leaders` stays 5: the epoch
+        // length and every other fork height are unchanged, and minerSchedule
+        // fills the 5 slots by repeating the list. Every block needs all 3
+        // (quorum of 3 is 3), so one leader offline stops the chain until it is
+        // back. A 4th leader is added by a later fork entry with a 4-name list.
         // `pub` is each leader's block/vote signing key. brianphobos and
-        // tunnel keep their current on-chain leader keys. The REPLACE_ values
-        // must be filled before launch: a node refuses to start with them.
+        // tunnel keep their current on-chain leader keys. The REPLACE_ value
+        // must be filled before launch: a node refuses to start with it.
         13320067: {
             fixedLeaders: [
                 { name: 'brianphobos', pub: 'npBxNF3DQGGiJmKwpegpJhisQVwWj8DEBhbxmzwENX8j' },
                 { name: 'tunnel', pub: 'sRbPMBQk1GW1QFoy2m9PDjK89Vna5GMfvKzbY3tuZ2v8' },
-                { name: 'racecar', pub: 'REPLACE_WITH_RACECAR_LEADER_PUB' },
-                { name: 'pranks', pub: 'REPLACE_WITH_PRANKS_LEADER_PUB' },
-                { name: 'hotties', pub: 'REPLACE_WITH_HOTTIES_LEADER_PUB' }
+                { name: 'racecar', pub: 'REPLACE_WITH_RACECAR_LEADER_PUB' }
             ]
         },
         // Hard fork at 13,325,000 (just above the resume head 13,320,067, ~4 h after
