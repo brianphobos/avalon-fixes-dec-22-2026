@@ -172,7 +172,7 @@ for v in miner1 miner2 miner3; do
     cli vote f3post dtube 500 dryft -K "$vp" -M $v 2>&1 | head -1
 done
 sleep 12
-C=$(api miner5 content/dtube/f3post); G=$(echo "$C" | jq -r '.distGross // 0')
+POST=$(api miner5 content/dtube/f3post); G=$(echo "$POST" | jq -r '.distGross // 0')
 DRY1=$(bal dryft); DT1=$(bal dtube)
 echo "  content distGross=$G  dryft $DRY0 -> $DRY1  dtube $DT0 -> $DT1"
 if [ "$G" != 0 ] && [ "$G" != null ]; then
