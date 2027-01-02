@@ -593,6 +593,8 @@ let p2p = {
 
                     let d = {
                         origin_block: config.originHash,
+                        // Dryft: which chain this node follows (null = Avalon)
+                        network_id: typeof chain.networkId === 'function' ? chain.networkId() : null,
                         head_block: chain.getLatestBlock()._id,
                         head_block_hash: chain.getLatestBlock().hash,
                         previous_block_hash: chain.getLatestBlock().phash,
@@ -627,6 +629,12 @@ let p2p = {
                         return malformed('NODE_STATUS before challenge')
                     if (message.d.origin_block !== config.originHash) {
                         logr.debug('Different chain id, disconnecting')
+                        return ws.close()
+                    }
+                    const ownNetwork = typeof chain.networkId === 'function' ? chain.networkId() : null
+                    if ((message.d.network_id || null) !== ownNetwork) {
+                        logr.info('Peer is on network ' + String(message.d.network_id || 'avalon')
+                            + ', we are on ' + String(ownNetwork || 'avalon') + ': disconnecting')
                         return ws.close()
                     }
                     try {
@@ -893,7 +901,13 @@ let p2p = {
                                     p2p.sockets[p2p.sockets.indexOf(ws)].sentUs = []
                                 p2p.sockets[p2p.sockets.indexOf(ws)].sentUs.push([message.s.s, new Date().getTime()])
                             }
-                            p2p.broadcastNotSent(message)
+                            // Dryft F3: relay each signed proposal ONCE. Relaying every
+                            // copy that arrived (one per peer in a full mesh) turned one
+                            // proposal into hundreds of messages on 9 nodes, tripped the
+                            // FF rate limit, dropped peers and left a fixed leader behind.
+                            // Copies are still processed (a retry still counts).
+                            if (p2p.ffRelayOnce(message.s.s))
+                                p2p.broadcastNotSent(message)
                             consensus.handleForceFinalizeProposal(message)
                         } catch (e) {
                             handlerError(e)
@@ -1467,6 +1481,21 @@ let p2p = {
         }
         
     },
+    // true the first time a signature is seen in the last 60 s (relay it),
+    // false for later copies. Bounded: entries expire, at most 5000 kept.
+    ffRelayed: new Map(),
+    ffRelayOnce: (sig) => {
+        if (typeof sig !== 'string') return false
+        const now = Date.now()
+        const m = p2p.ffRelayed
+        if (m.has(sig) && now - m.get(sig) < 60000) return false
+        m.set(sig, now)
+        if (m.size > 5000)
+            for (const [k, t] of m)
+                if (now - t >= 60000 || m.size > 5000) m.delete(k)
+                else break
+        return true
+    },
     broadcastNotSent: (d) => {
         firstLoop:
         for (let i = 0; i < p2p.sockets.length; i++) {
@@ -1858,6 +1887,10 @@ let p2p = {
         if (!Array.isArray(shuffle)) return null
         for (let i = 0; i < shuffle.length; i++)
             if (shuffle[i] && shuffle[i].name === name) return shuffle[i].pub_leader || null
+        const backups = chain.schedule && chain.schedule.backups
+        if (Array.isArray(backups))
+            for (let i = 0; i < backups.length; i++)
+                if (backups[i] && backups[i].name === name) return backups[i].pub_leader || null
         return null
     },
     // F8 automatic recovery: when the local branch is detected as divergent,

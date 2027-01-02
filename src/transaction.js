@@ -183,6 +183,12 @@ let transaction = {
                 if (!Array.isArray(tx.signature[s]) || tx.signature[s].length !== 2 || typeof tx.signature[s][0] !== 'string' || !Number.isInteger(tx.signature[s][1]))
                     return cb(false, 'invalid multisig tx signature #'+s)
 
+        // Dryft: frozen accounts (teamhumble) can neither send nor receive.
+        const frozenHeight = chain.getLatestBlock()._id
+        if (chain.isFrozen(tx.sender, frozenHeight))
+            return cb(false, 'account ' + tx.sender + ' is frozen')
+        if (tx.data && typeof tx.data.receiver === 'string' && chain.isFrozen(tx.data.receiver, frozenHeight))
+            return cb(false, 'account ' + tx.data.receiver + ' is frozen')
         // enforce transaction limits
         if (config.txLimits[tx.type] && config.txLimits[tx.type] === 1) {
             cb(false, 'transaction type is disabled'); return
@@ -209,7 +215,10 @@ let transaction = {
         let newTx = cloneDeep(tx)
         delete newTx.signature
         delete newTx.hash
-        let computedHash = crypto.createHash('sha256').update(JSON.stringify(newTx)).digest('hex')
+        // Dryft: from the fork on the chain ID is hashed in front of the tx,
+        // so a tx signed for Avalon is never valid here (and the reverse).
+        const txPrefix = chain.hashPrefixForHeight(chain.getLatestBlock()._id + 1)
+        let computedHash = crypto.createHash('sha256').update(txPrefix + JSON.stringify(newTx)).digest('hex')
         if (skiphash[tx.hash] && skiphash[tx.hash] === computedHash && !(!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks))
             logr.warn('SKIPHASH used for tx', tx.hash, tx)
         if (computedHash !== tx.hash && (skiphash[tx.hash] !== computedHash || (!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks))) {
@@ -219,7 +228,7 @@ let transaction = {
         // skipped during replays or rebuilds
         if (!p2p.recovering && chain.getLatestBlock()._id > chain.restoredBlocks && Transaction.transactions[tx.type].bsonValidate) {
             let bsonified = bson.deserialize(bson.serialize(newTx))
-            let bsonifiedHash = crypto.createHash('sha256').update(JSON.stringify(bsonified)).digest('hex')
+            let bsonifiedHash = crypto.createHash('sha256').update(txPrefix + JSON.stringify(bsonified)).digest('hex')
             if (computedHash !== bsonifiedHash)
                 return cb(false, 'unserializable transaction, perhaps due to non-utf8 character?')
         }

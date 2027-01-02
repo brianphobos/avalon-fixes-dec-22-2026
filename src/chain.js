@@ -976,6 +976,9 @@ let chain = {
                     for (let i = 0; i < account.auths.length; i++)
                         if (account.auths[i].types.indexOf(txType) > -1) {
                             let authorizedAcc = await cache.findOnePromise('accounts',{name: account.auths[i].user})
+                            // Dryft: a frozen account cannot sign for others either
+                            if (authorizedAcc && chain.isFrozen(authorizedAcc.name, chain.getLatestBlock()._id))
+                                continue
                             if (authorizedAcc && authorizedAcc.keys && Array.isArray(authorizedAcc.keys))
                                 for (let a = 0; a < authorizedAcc.keys.length; a++)
                                     if (authorizedAcc.keys[a].id === account.auths[i].id) {
@@ -984,6 +987,10 @@ let chain = {
                                     }
                         }
 
+                // Dryft HEARTBEAT: signed by the node's leader key, the only key
+                // a leader node holds.
+                if (txType === 40)
+                    allowedPubKeys = account.pub_leader ? [[account.pub_leader, 1]] : []
                 // if there is no transaction type
                 // it means we are verifying a block signature
                 // so only the leader key is allowed
@@ -1065,7 +1072,11 @@ let chain = {
         // hotties have none). Anyone outside the list cannot produce.
         const fixed = chain.fixedLeadersAt(newBlock._id - 1)
         if (fixed) {
-            const entry = fixed.find(l => l.name === newBlock.miner)
+            let entry = fixed.find(l => l.name === newBlock.miner)
+            if (!entry && chain.schedule && Array.isArray(chain.schedule.backups)) {
+                const b = chain.schedule.backups.find(l => l.name === newBlock.miner)
+                if (b) entry = { name: b.name, pub: b.pub_leader }
+            }
             let ok = false
             if (entry && typeof newBlock.signature === 'string')
                 try {
@@ -1381,6 +1392,10 @@ let chain = {
                 const s = shuffle[(start + i) % shuffle.length]
                 if (s && s.name && members.indexOf(s.name) !== -1 && out.indexOf(s.name) === -1) out.push(s.name)
             }
+            // Dryft: backups 4..10 follow, in vote order.
+            const backups = chain.schedule && Array.isArray(chain.schedule.backups) ? chain.schedule.backups : []
+            for (let i = 0; i < backups.length; i++)
+                if (backups[i] && backups[i].name && out.indexOf(backups[i].name) === -1) out.push(backups[i].name)
         }
         return out
     },
@@ -1546,6 +1561,79 @@ let chain = {
     },
 
 
+    // === Dryft fork helpers ===
+    // Value of a config.history key in force at height `h` (the last history
+    // entry at or below `h` that names it), read straight from the history so
+    // it never depends on the node's current global config. undefined if none.
+    configValueAt: (key, h) => {
+        const hist = config && config.history
+        if (!hist || typeof hist !== 'object') return undefined
+        const keys = Object.keys(hist).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+        let value
+        for (let i = 0; i < keys.length; i++) {
+            if (keys[i] > h) break
+            if (hist[keys[i]] && Object.prototype.hasOwnProperty.call(hist[keys[i]], key))
+                value = hist[keys[i]][key]
+        }
+        return value
+    },
+    // Chain ID for the block/tx at height h+1 (i.e. in force after block h),
+    // null before the fork.
+    chainIdAfter: (h) => {
+        const v = chain.configValueAt('chainId', h)
+        return typeof v === 'string' && v ? v : null
+    },
+    // The network this build belongs to: the newest non-empty chain ID in the
+    // history (a later entry that clears it, as the testnet config does for
+    // the mainnet fork height, does not make the build Avalon again).
+    networkId: () => {
+        const hist = config && config.history
+        if (!hist || typeof hist !== 'object') return null
+        const keys = Object.keys(hist).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+        let id = null
+        for (const k of keys)
+            if (hist[k] && typeof hist[k].chainId === 'string' && hist[k].chainId) id = hist[k].chainId
+        return id
+    },
+    hashPrefixForHeight: (height) => chain.chainIdAfter(height - 1) || '',
+    isFrozen: (name, h) => {
+        const list = chain.configValueAt('frozenAccounts', h)
+        return Array.isArray(list) && list.indexOf(name) !== -1
+    },
+    // Dryft backup slots (4..3+N) for the schedule generated at `headHeight`:
+    // the N highest-voted accounts with a leader key, not fixed, not frozen,
+    // not jailed; ties by name. Deterministic from state.
+    dryftBackupSet: (list, headHeight, n) => {
+        const fixedNames = list.map(l => l.name)
+        return chain.generateLeaders(true, false, 1000, 0)
+            .filter(l => fixedNames.indexOf(l.name) === -1)
+            .filter(l => !chain.isFrozen(l.name, headHeight))
+            .filter(l => !(leaderHealth.isJailed && leaderHealth.isJailed(l.name, headHeight)))
+            .slice(0, n)
+            .map(l => ({ name: l.name, pub_leader: l.pub_leader, node_appr: l.node_appr }))
+    },
+    // Confirming group for height h on Dryft: all fixed leaders plus the
+    // `committeeBackups` highest-ranked backups that proved they are online.
+    // Pure function of the schedule (chain data) and leaderHealth (folded from
+    // blocks), so every node with the same chain computes the same group.
+    dryftCommittee: (h) => {
+        const fixed = chain.fixedLeadersAt(h - 1)
+        if (!fixed) return null
+        const out = fixed.map(l => l.name)
+        const k = chain.configValueAt('committeeBackups', h - 1) || 0
+        const win = chain.configValueAt('heartbeatWindow', h - 1) || 100
+        const backups = chain.schedule && Array.isArray(chain.schedule.backups) ? chain.schedule.backups : []
+        for (let i = 0; i < backups.length && out.length < fixed.length + k; i++) {
+            const name = backups[i].name
+            if (leaderHealth.isJailed && leaderHealth.isJailed(name, h)) continue
+            const l = leaderHealth.leaders && leaderHealth.leaders[name]
+            if (!l || !Number.isInteger(l.lastSeen) || l.lastSeen < 0) continue
+            if (l.lastSeen < h - win) continue
+            if (Number.isInteger(l.lastBackupSkip) && l.lastBackupSkip > l.lastSeen) continue
+            out.push(name)
+        }
+        return out.sort()
+    },
     // === Own-leaders fork (13,320,067) ===
     //
     // `fixedLeaders` is a chain rule in config.history: from the height of the
@@ -1768,10 +1856,16 @@ let chain = {
         // reset observer flag so nodes can re-evaluate their active status
         consensus.observer = false
 
-        return {
+        const sched = {
             block: block,
             shuffle: shuffledMiners
         }
+        // Dryft: backup slots, re-ranked by votes at every schedule.
+        const nBackups = fixed ? chain.configValueAt('dryftBackups', block._id) : 0
+        if (fixed && Number.isInteger(nBackups) && nBackups > 0)
+            sched.backups = chain.dryftBackupSet(fixed,
+                chain.getLatestBlock() ? chain.getLatestBlock()._id : block._id, nBackups)
+        return sched
     },
     generateLeaders: (withLeaderPub, withWs, limit, start) => {
         let leaders = []
@@ -1872,8 +1966,10 @@ let chain = {
         })
     },
     calculateHashForBlock: (block,deleteExisting) => {
+        // Dryft: the chain ID is hashed in front of every block after the fork.
+        const prefix = Number.isInteger(block._id) ? chain.hashPrefixForHeight(block._id) : ''
         if (config.blockHashSerialization === 1)
-            return chain.calculateHashV1(block._id, block.phash, block.timestamp, block.txs, block.miner, block.missedBy, block.dist, block.burn)
+            return chain.calculateHashV1(block._id, prefix + block.phash, block.timestamp, block.txs, block.miner, block.missedBy, block.dist, block.burn)
         else if (config.blockHashSerialization === 2) {
             let clonedBlock
             if (deleteExisting) {
@@ -1884,7 +1980,7 @@ let chain = {
                 delete clonedBlock.hash
                 delete clonedBlock.signature
             }
-            return crypto.createHash('sha256').update(JSON.stringify(deleteExisting ? clonedBlock : block)).digest('hex')
+            return crypto.createHash('sha256').update(prefix + JSON.stringify(deleteExisting ? clonedBlock : block)).digest('hex')
         }
     },
     calculateHashV1: (index, phash, timestamp, txs, miner, missedBy, distributed, burned) => {
@@ -1934,6 +2030,33 @@ let chain = {
     applyHardfork: (block,cb) => {
         // Do something on hardfork block after tx executions and before leader rewards distribution
         // As this is not a real transaction, no actual transaction is considered executed here
+        // Dryft: burn the balance of accounts frozen by the history entry at
+        // block._id - 1 (teamhumble, Brian 2027-01-02).
+        const hist = config.history || {}
+        const prev = hist[block._id - 1]
+        if (prev && Array.isArray(prev.frozenAccounts) && prev.frozenAccounts.length) {
+            const names = prev.frozenAccounts.slice()
+            let burned = 0
+            const next = (i) => {
+                if (i >= names.length)
+                    return cb(null, { executed: false, distributed: 0, burned: burned })
+                cache.findOne('accounts', {name: names[i]}, (e, acc) => {
+                    if (!acc) return next(i + 1)
+                    burned += acc.balance || 0
+                    logr.info('Dryft fork: burned ' + (acc.balance || 0) + ' from frozen account ' + names[i])
+                    // take back the leader votes its balance gave (node_appr is
+                    // balance/approves on each approved leader), then drop them
+                    transaction.adjustNodeAppr(acc, -(acc.balance || 0), () =>
+                        cache.updateOne('accounts', {name: names[i]}, {$set: {
+                            balance: 0,
+                            approves: [],
+                            bw: { v: 0, t: block.timestamp },
+                            vt: { v: 0, t: block.timestamp }
+                        }}, () => next(i + 1)))
+                })
+            }
+            return next(0)
+        }
         if (block._id === 17150000)
             // Clear @dtube.airdrop account
             cache.findOne('accounts', {name: config.burnAccount}, (e,burnAccount) => {

@@ -71,7 +71,9 @@ const leaderHealth = {
         lastProduced: -1,   // last height where this leader mined
         lastScheduledTurn: -1, // last height where S(h) == name (produced or skipped)
         lastSkip: null,     // { height, position }
-        jail: null          // { active, untilBlock, level, lastJailBlock, probation }
+        jail: null,         // { active, untilBlock, level, lastJailBlock, probation }
+        lastSeen: -1,       // Dryft: last block holding its HEARTBEAT or made by it
+        lastBackupSkip: -1  // Dryft: last height it was skipped as a backup
     }),
 
     get: (name) => {
@@ -85,6 +87,7 @@ const leaderHealth = {
         const l = leaderHealth.get(name)
         l.produced += 1
         l.lastProduced = h
+        l.lastSeen = h
         // producing proves the node is online: it is eligible again
         l.absent = false
         l.streak = 0
@@ -102,11 +105,27 @@ const leaderHealth = {
             }
     },
 
+    // Dryft: is `name` a backup (not a fixed leader) at height h? Derived from
+    // the fork config only, so a restarted node folds the same state.
+    isDryftBackup: (name, h) => {
+        if (typeof chain === 'undefined' || !chain || typeof chain.fixedLeadersAt !== 'function') return false
+        const fixed = chain.fixedLeadersAt(h - 1)
+        return !!fixed && !fixed.some(l => l.name === name)
+    },
     // Record that `name` was skipped at height `h` at ladder position `position`.
     recordSkip: (name, h, position) => {
         const l = leaderHealth.get(name)
         l.missed += 1
         l.lastSkip = { height: h, position: position }
+        // Dryft: a backup (slots 4..10) that was next in line and did not make
+        // the block missed its turn: it counts toward its jail streak and
+        // takes it out of the confirming group until it is seen again.
+        if (position > 0 && leaderHealth.isDryftBackup && leaderHealth.isDryftBackup(name, h)) {
+            l.lastBackupSkip = h
+            l.streak += 1
+            leaderHealth.maybeJail(name, h)
+            return
+        }
         // only scheduled turns (position 0) count toward streak/jail and
         // eligibility; backup skips are evidence of absence but not turns
         if (position === 0) {
@@ -251,6 +270,9 @@ const leaderHealth = {
             const tx = block.txs[i]
             if (tx && tx.type === 18 && tx.sender)
                 leaderHealth.heartbeat(tx.sender, h)
+            // Dryft HEARTBEAT: proves the backup online, never ends a jail
+            if (tx && tx.type === 40 && tx.sender)
+                leaderHealth.get(tx.sender).lastSeen = h
         }
 
         // Auto-expire jail at block boundary. `active` must be cleared as well:

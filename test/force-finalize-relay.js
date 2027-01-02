@@ -100,6 +100,7 @@ function reset() {
     p2p.ffFetchRelayed = new Map()
     p2p.ffBlockRelayed = new Map()
     p2p.ffProposalHashes = new Map()
+    p2p.ffRelayed = new Map()
     const sender = peer('miner1')
     const otherA = peer('miner2')
     const otherB = peer('miner3')

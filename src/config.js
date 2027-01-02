@@ -263,26 +263,54 @@ let config = {
                 28: 0
             }
         },
-        // Own-leaders fork (Brian, 2026-12-30). The chain has been halted at
-        // 13,320,067 since 2026-06-27 and the elected leaders cannot restart
-        // it. From the schedule generated right after block 13,320,067 (so
-        // from block 13,320,068 on), the leader rotation is this fixed list
-        // instead of the top-5 vote ranking. Votes keep being recorded; a later
-        // fork that sets `fixedLeaders: null` returns to vote ranking.
-        // Three leaders (Brian, 2026-12-31). `leaders` stays 5: the epoch
-        // length and every other fork height are unchanged, and minerSchedule
-        // fills the 5 slots by repeating the list. Every block needs all 3
-        // (quorum of 3 is 3), so one leader offline stops the chain until it is
-        // back. A 4th leader is added by a later fork entry with a 4-name list.
-        // `pub` is each leader's block/vote signing key. brianphobos and
-        // tunnel keep their current on-chain leader keys. The REPLACE_ value
-        // must be filled before launch: a node refuses to start with it.
+        // Dryft fork (Brian, 2026-12-30 .. 2027-01-02). The chain halted at
+        // 13,320,067 on 2026-06-27. From the block after it the chain is Dryft:
+        //
+        // - fixedLeaders: slots 1-3, always brianphobos, racecar, tunnel. Only
+        //   they get scheduled turns (`leaders` stays 5: the 5 slots repeat the
+        //   3 names). `pub` is each one's block/vote signing key. The REPLACE_
+        //   value must be filled before launch: a node refuses to start with it.
+        // - dryftBackups: slots 4-10 = the 7 highest-voted other leaders (not
+        //   jailed, not frozen), re-ranked every epoch. They make a block only
+        //   when every leader before them in line missed it.
+        // - Confirmation: the 3 fixed leaders plus the `committeeBackups`
+        //   highest-ranked backups that proved they are online in the last
+        //   `heartbeatWindow` blocks (a HEARTBEAT tx or a block they made), were
+        //   not skipped since and are not jailed. More than 2/3 of that group,
+        //   at least 3: with 1 backup that is any 3 of the 4, so one node of
+        //   the four can be down. All from block data, identical on every node.
+        //   Chosen 2027-01-02, can change before launch.
+        // - chainId: goes into every tx and block hash and the peer handshake,
+        //   so nothing signed for Avalon is valid here and the reverse.
+        // - frozenAccounts: balance burned at the first Dryft block, every tx
+        //   from or to the account refused (Brian: teamhumble).
+        // - The 13,325,000 rules (skips, jail, lastTurn quorum, force-finalize)
+        //   start here instead, so backups' misses are recorded from block 1.
         13320067: {
             fixedLeaders: [
                 { name: 'brianphobos', pub: 'npBxNF3DQGGiJmKwpegpJhisQVwWj8DEBhbxmzwENX8j' },
                 { name: 'tunnel', pub: 'sRbPMBQk1GW1QFoy2m9PDjK89Vna5GMfvKzbY3tuZ2v8' },
                 { name: 'racecar', pub: 'REPLACE_WITH_RACECAR_LEADER_PUB' }
-            ]
+            ],
+            dryftBackups: 7,
+            committeeBackups: 1,
+            heartbeatWindow: 100,
+            chainId: 'dryft-1',
+            frozenAccounts: ['teamhumble'],
+            forceFinalize: true,
+            consensusSigVersion: 2,
+            skipRecording: true,
+            skipStrict: false,
+            skipGraceMs: 500,
+            quorumMin: 3,
+            quorumEligibility: 'lastTurn',
+            jailEnabled: true,
+            jailMissThreshold: 30,
+            jailBlocks: 200,
+            jailBackoffMax: 4,
+            haltBreaker: false,
+            haltBreakerMs: 21000,
+            leaderStandbys: 5
         },
         // Hard fork at 13,325,000 (just above the resume head 13,320,067, ~4 h after
         // the resume; moved down from 13,925,000 while the chain is halted):
@@ -379,10 +407,10 @@ let config = {
         }
         if (typeof cache !== 'undefined' && cache.state && cache.state[1]) {
             let govConfig = cache.state[1]
-            // fixedLeaders (own-leaders fork) is a hard-fork rule only: it can
-            // never be changed by a governance proposal.
+            // The Dryft fork rules are hard-fork rules only: they can never be
+            // changed by a governance proposal.
             let allowedKeys = Object.values(config.history).flatMap(h => Object.keys(h))
-                .filter(k => k !== 'fixedLeaders')
+                .filter(k => ['fixedLeaders', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'chainId', 'frozenAccounts'].indexOf(k) === -1)
             allowedKeys.push('_id')
             Object.keys(govConfig).forEach(k => {
                 const override = govConfig[k]

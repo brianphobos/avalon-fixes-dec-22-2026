@@ -115,7 +115,32 @@ let consensus = {
         for (let i = 0; i < shuffle.length; i++)
             if (shuffle[i].name === name)
                 return shuffle[i].pub_leader
+        // Dryft: backups 4..10 may produce and vote
+        const backups = chain.schedule.backups
+        if (Array.isArray(backups))
+            for (let i = 0; i < backups.length; i++)
+                if (backups[i] && backups[i].name === name)
+                    return backups[i].pub_leader
         return
+    },
+    // Dryft: votes count toward a block's quorum only from members of the
+    // confirming group (chain.dryftCommittee). Backups 4..10 hold active
+    // leader keys so they can produce, but a vote from one outside the group
+    // must not count, or 3 votes out of 10 signers could finalize a block.
+    // Outside Dryft every name in the list counts, as before.
+    countedVotes: (list, h) => {
+        if (!Array.isArray(list)) return 0
+        const group = typeof chain.dryftCommittee === 'function' && Number.isInteger(h)
+            ? chain.dryftCommittee(h) : null
+        if (!group) return list.length
+        let n = 0
+        for (let i = 0; i < list.length; i++) if (group.indexOf(list[i]) !== -1) n++
+        return n
+    },
+    inDryftGroupOrNotDryft: (name, h) => {
+        const group = typeof chain.dryftCommittee === 'function' && Number.isInteger(h)
+            ? chain.dryftCommittee(h) : null
+        return !group || group.indexOf(name) !== -1
     },
     isActive: () => {
         if (consensus.observer)
@@ -219,6 +244,10 @@ let consensus = {
     // At H_S it becomes 'lastTurn': a leader is only counted if it has had a scheduled
     // turn in the current epoch and is not jailed. The fallback keeps genesis working.
     eligibleLeaders: (h) => {
+        // Dryft: the confirming group is the fixed leaders plus the online
+        // backups (chain.dryftCommittee), derived from block data only.
+        const dryft = typeof chain.dryftCommittee === 'function' ? chain.dryftCommittee(h) : null
+        if (dryft) return dryft
         if (config.quorumEligibility !== 'lastTurn') return consensus.activeLeaders()
         const base = consensus.baseLeaderSetAt(h, config)
         // R38/R41: one deterministic resolver for the live quorum and the
@@ -243,6 +272,11 @@ let consensus = {
             try { c = config.read(h) } catch (e) { return null }
         if (!c) c = config
         if (!c || !Number.isInteger(c.leaders) || c.leaders <= 0) return null
+        const dryft = typeof chain.dryftCommittee === 'function' ? chain.dryftCommittee(h) : null
+        if (dryft) return {
+            eligible: consensusQuorum.canonicalEligible(dryft),
+            quorum: consensusQuorum.blockQuorum(dryft.length, c.quorumMin)
+        }
         if (typeof leaderHealth === 'undefined' || !leaderHealth
         || typeof leaderHealth.isEligible !== 'function') return null
         if (c.quorumEligibility !== 'lastTurn') {
@@ -898,7 +932,7 @@ let consensus = {
 
                 // if 2/3+ of the final round and not already finalizing another block
                 const selfPrecommitted = possBlock[0] && possBlock[0].indexOf(process.env.NODE_OWNER) !== -1
-                if (possBlock[config.consensusRounds-1].length >= threshold 
+                if (consensus.countedVotes(possBlock[config.consensusRounds-1], possBlock.block._id) >= threshold 
             && !consensus.finalizing 
             && possBlock.block._id === chain.getLatestBlock()._id+1
             && (selfIsActive ? selfPrecommitted : true)) {
@@ -964,7 +998,7 @@ let consensus = {
                 }
                 // if 2/3+ of any previous round, we try to commit it again
                 else for (let y = 0; y < config.consensusRounds-1; y++)
-                    if (possBlock[y].length >= threshold)
+                    if (consensus.countedVotes(possBlock[y], possBlock.block._id) >= threshold)
                         consensus.round(y+1, possBlock.block) 
             }
         } finally {
@@ -1138,7 +1172,7 @@ let consensus = {
         for (let i = 0; i < consensus.possBlocks.length; i++) {
             const pb = consensus.possBlocks[i]
             if (!pb || !pb.block || pb.block._id !== height) continue
-            if (!pb[consensusQuorum.PRECOMMIT] || pb[consensusQuorum.PRECOMMIT].length < threshold) continue
+            if (!pb[consensusQuorum.PRECOMMIT] || consensus.countedVotes(pb[consensusQuorum.PRECOMMIT], height) < threshold) continue
             const r = chain.roundFor(height, pb.block.miner)
             if (!best || r > bestRound
             || (r === bestRound && chain.compareBlockRank(chain.deriveBlockRank(pb.block), chain.deriveBlockRank(best.block)) < 0)) {
@@ -1404,6 +1438,12 @@ let consensus = {
                 }
                 const qcH = Number.isInteger(message.d.h) ? message.d.h
                     : (Number.isInteger(poss.block._id) ? poss.block._id : -1)
+                // Dryft: a vote from outside the confirming group is not
+                // tallied anywhere (round lists, peer ledger, vote proofs)
+                const dryftGroup = typeof chain.dryftCommittee === 'function' && Number.isInteger(poss.block._id)
+                    ? chain.dryftCommittee(poss.block._id) : null
+                if (dryftGroup && dryftGroup.indexOf(leader) === -1)
+                    break
                 // d.vr is the candidate view round; fall back to the candidate's
                 // deterministic round for old peers that don't send it.
                 const vr = Number.isInteger(message.d.vr) ? message.d.vr
@@ -1817,7 +1857,8 @@ let consensus = {
         // breaker only ever saw the stale votes of the nodes alive *before* the
         // halt and could never reach unanimity — the full-halt resume never
         // worked.
-        if (chain.schedule && chain.schedule.shuffle && consensus.getActiveLeaderKey(ownName) && p2p && p2p.broadcast) {
+        if (chain.schedule && chain.schedule.shuffle && consensus.getActiveLeaderKey(ownName)
+        && consensus.inDryftGroupOrNotDryft(ownName, height) && p2p && p2p.broadcast) {
             if (!consensus.ffProposals)
                 consensus.ffProposals = { height: height, proposals: {}, respondents: {}, respondentTs: {} }
             consensus.ffProposals.height = height
@@ -2037,7 +2078,9 @@ let consensus = {
         //
         // The local FF round still resolves (it may legitimately apply a block
         // from the responses), only the proposal we cannot sign is suppressed.
-        const canPropose = !!consensus.getActiveLeaderKey(ownName)
+        // Dryft: a backup outside the confirming group is not counted, so its
+        // proposal is only noise on the wire.
+        const canPropose = !!consensus.getActiveLeaderKey(ownName) && consensus.inDryftGroupOrNotDryft(ownName, height)
         if (canPropose && p2p && p2p.broadcast) {
             const proposal = consensus.signMessage({
                 t: 7,
@@ -2190,7 +2233,8 @@ let consensus = {
             // Re-broadcast proposal in case peers missed it. Same R22 rule as
             // _forceFinalize(): a node without an active leader key cannot sign a
             // proposal any receiver will accept, so it must not send one.
-            if (p2p && p2p.broadcast && consensus.getActiveLeaderKey(process.env.NODE_OWNER)) {
+            if (p2p && p2p.broadcast && consensus.getActiveLeaderKey(process.env.NODE_OWNER)
+            && consensus.inDryftGroupOrNotDryft(process.env.NODE_OWNER, height)) {
                 const winner = allCandidates[0]
                 const proposal = consensus.signMessage({
                     t: 7,

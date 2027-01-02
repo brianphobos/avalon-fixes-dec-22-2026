@@ -3,6 +3,15 @@ const crypto = require('crypto')
 const secp256k1 = require('secp256k1')
 const bs58 = require('base-x')(config.b58Alphabet)
 //const bs58 = require('bs58')
+const chainIdPrefix = () => {
+    if (typeof process.env.CHAIN_ID === 'string') return process.env.CHAIN_ID
+    const hist = config.history || {}
+    let id = ''
+    for (const k of Object.keys(hist).map(Number).sort((a, b) => a - b))
+        if (hist[k] && Object.prototype.hasOwnProperty.call(hist[k], 'chainId'))
+            id = hist[k].chainId || ''
+    return id
+}
 let sign = (privKey, sender, tx) => {
     // parsing the tx
     tx = JSON.parse(tx)
@@ -11,8 +20,9 @@ let sign = (privKey, sender, tx) => {
     tx.ts = new Date().getTime()
     let txString = JSON.stringify(tx)
 
-    // hash the transaction
-    tx.hash = crypto.createHash('sha256').update(txString).digest('hex')
+    // hash the transaction. Dryft: the chain ID goes in front (CHAIN_ID env
+    // overrides; default = the newest chainId in config.history, '' for none).
+    tx.hash = crypto.createHash('sha256').update(chainIdPrefix() + txString).digest('hex')
 
     // decode the key
     let rawPriv = bs58.decode(privKey)

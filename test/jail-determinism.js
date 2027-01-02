@@ -33,17 +33,17 @@ global.logr = { info(){}, warn(){}, debug(){}, error(){}, trace(){}, cons(){}, f
 console.log('=== H1: jail determinism ===\n')
 
 // --- 1. real mainnet gates come from config.history -------------------------
-test('mainnet activation heights are 13325000 (jail) and 13400000 (standby)', () => {
+test('mainnet activation heights are 13320067 (jail, Dryft fork) and 13400000 (standby)', () => {
     const mainnetConfig = require('../src/config.js')
-    assert.strictEqual(mainnetConfig.activationHeight('jailEnabled'), 13325000)
+    assert.strictEqual(mainnetConfig.activationHeight('jailEnabled'), 13320067)
     assert.strictEqual(mainnetConfig.activationHeight('standbyEnabled'), 13400000)
     assert.strictEqual(mainnetConfig.read(0).jailEnabled, false)
     // main.js assigns the global config to read(0); the activation helper must
     // survive that assignment or every restart folds jail state from height 0.
     assert.strictEqual(typeof mainnetConfig.read(0).activationHeight, 'function')
-    assert.strictEqual(mainnetConfig.read(0).activationHeight('jailEnabled'), 13325000)
-    assert.strictEqual(mainnetConfig.read(13324999).jailEnabled, false)
-    assert.strictEqual(mainnetConfig.read(13325000).jailEnabled, true)
+    assert.strictEqual(mainnetConfig.read(0).activationHeight('jailEnabled'), 13320067)
+    assert.strictEqual(mainnetConfig.read(13320066).jailEnabled, false)
+    assert.strictEqual(mainnetConfig.read(13320067).jailEnabled, true)
     assert.strictEqual(mainnetConfig.read(13339999).standbyEnabled, false)
     assert.strictEqual(mainnetConfig.read(13400000).standbyEnabled, true)
 })

@@ -68,10 +68,13 @@ const overlay = {
     },
 }
 
-// Own-leaders fork: the mainnet history carries the fixedLeaders entry at
-// 13,320,067 with launch placeholders, and a node refuses to start with those.
-// The testnet never reaches that height; clear it so nodes start.
-overlay.history[13320067] = { fixedLeaders: null }
+// Dryft fork: the mainnet history carries the fork entry at 13,320,067 with
+// launch placeholders (a node refuses to start with those) and the mainnet
+// chain ID. The testnet never reaches that height; clear it so nodes start and
+// sign without a chain ID until the drill's own fork.
+overlay.history[13320067] = {
+    fixedLeaders: null, chainId: null, frozenAccounts: null, dryftBackups: null, committeeBackups: null
+}
 
 // Own-leaders drill (F1): when the drill has written a fork file to the shared
 // volume, every node started from now on runs the fork at that height. A node
@@ -81,8 +84,12 @@ if (process.env.FORK_IGNORE !== '1' && fs.existsSync(forkFile)) {
     const fork = JSON.parse(fs.readFileSync(forkFile, 'utf8'))
     if (!Number.isInteger(fork.height) || !Array.isArray(fork.leaders))
         throw new Error('bad fork file ' + forkFile)
+    const extra = {}
+    // Dryft drill (F3): optional Dryft rules from the same fork file
+    for (const k of ['chainId', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'frozenAccounts'])
+        if (Object.prototype.hasOwnProperty.call(fork, k)) extra[k] = fork[k]
     overlay.history[fork.height] = Object.assign({}, overlay.history[fork.height] || {},
-        { fixedLeaders: fork.leaders })
+        { fixedLeaders: fork.leaders }, extra)
     console.log('Own-leaders fork at block ' + fork.height + ': ' + fork.leaders.map(l => l.name).join(','))
 }
 

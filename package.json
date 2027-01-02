@@ -1,5 +1,5 @@
 {
-  "name": "avalon",
+  "name": "dryft",
   "version": "2.5.0",
   "description": "",
   "scripts": {
@@ -56,9 +56,9 @@
     "uppercaseLabel": false
   },
   "apidoc": {
-    "name": "Avalon",
-    "title": "Avalon API Documentation",
-    "description": "REST API documentation for Avalon blockchain",
+    "name": "Dryft",
+    "title": "Dryft API Documentation",
+    "description": "REST API documentation for the Dryft blockchain (formerly Avalon)",
     "sampleUrl": "https://api.avalonblocks.com",
     "version": "1.6.2"
   },

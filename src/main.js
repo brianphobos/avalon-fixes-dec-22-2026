@@ -316,6 +316,8 @@ function startDaemonAfterLeaderHealth() {
     rankings.init()
     // start the http server
     http.init()
+    // Dryft: backups prove they are online (no-op before the fork)
+    require('./heartbeat').start()
     // start the websocket server
     p2p.init()
     // and connect to peers
@@ -358,7 +360,7 @@ process.on('SIGINT', function() {
     setInterval(() => {
         blocks.close()
         if (cache.writerQueue.queue.length === 0 && !cache.writerQueue.processing) {
-            logr.info('Avalon exitted safely')
+            logr.info('Dryft node exited safely')
             process.exit(0)
         }
     },1000)

@@ -1,4 +1,5 @@
-const db_name = process.env.DB_NAME || 'avalon'
+// Dryft: default database name (set DB_NAME to keep an existing one)
+const db_name = process.env.DB_NAME || 'dryft'
 const db_url = process.env.DB_URL || 'mongodb://localhost:27017'
 const MongoClient = require('mongodb').MongoClient
 const fs = require('fs')
