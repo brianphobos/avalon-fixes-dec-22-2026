@@ -73,7 +73,8 @@ const overlay = {
 // chain ID. The testnet never reaches that height; clear it so nodes start and
 // sign without a chain ID until the drill's own fork.
 overlay.history[13320067] = {
-    fixedLeaders: null, chainId: null, frozenAccounts: null, dryftBackups: null, committeeBackups: null
+    fixedLeaders: null, chainId: null, frozenAccounts: null, dryftBackups: null, committeeBackups: null,
+    dryftAccount: null, freeAccountCreators: null, dryftFee: null, masterPowers: null
 }
 
 // Own-leaders drill (F1): when the drill has written a fork file to the shared
@@ -86,7 +87,8 @@ if (process.env.FORK_IGNORE !== '1' && fs.existsSync(forkFile)) {
         throw new Error('bad fork file ' + forkFile)
     const extra = {}
     // Dryft drill (F3): optional Dryft rules from the same fork file
-    for (const k of ['chainId', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'frozenAccounts'])
+    for (const k of ['chainId', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'frozenAccounts',
+        'dryftAccount', 'freeAccountCreators', 'dryftFee', 'masterPowers'])
         if (Object.prototype.hasOwnProperty.call(fork, k)) extra[k] = fork[k]
     overlay.history[fork.height] = Object.assign({}, overlay.history[fork.height] || {},
         { fixedLeaders: fork.leaders }, extra)

@@ -235,8 +235,9 @@ test('teamhumble burn: balance to 0, and the leader votes his balance gave are t
         fasolo97: { name: 'fasolo97', node_appr: 1000 },
         x3: { name: 'x3', node_appr: 1000 }
     }
-    const saved = { findOne: cache.findOne, updateOne: cache.updateOne, updateMany: cache.updateMany }
+    const saved = { findOne: cache.findOne, updateOne: cache.updateOne, updateMany: cache.updateMany, insertOne: cache.insertOne }
     cache.findOne = (c, q, cb) => cb(null, accts[q.name] ? JSON.parse(JSON.stringify(accts[q.name])) : null)
+    cache.insertOne = (c, doc, cb) => { accts[doc.name] = doc; cb() }
     cache.updateOne = (c, q, u, cb) => { Object.assign(accts[q.name], u.$set); cb() }
     cache.updateMany = (c, q, u, cb) => { for (const n of q.name.$in) accts[n].node_appr += u.$inc.node_appr; cb() }
     let res = null
@@ -249,6 +250,8 @@ test('teamhumble burn: balance to 0, and the leader votes his balance gave are t
     assert.strictEqual(accts.wiljman76.node_appr, 4000)
     assert.strictEqual(accts.fasolo97.node_appr, 0)
     assert.strictEqual(accts.x3.node_appr, 0)
+    assert.ok(accts.dryft, 'the same fork block creates the dryft account')
+    assert.strictEqual(accts.dryft.balance, 0)
 })
 
 test('votes: only confirming-group members count toward a block (3 of 4, not 3 of 10)', () => {
@@ -293,6 +296,72 @@ test('force-finalize: a backup outside the group does not propose', () => {
     assert.strictEqual(c.inDryftGroupOrNotDryft('fasolo97', K + 11), false)
     assert.strictEqual(c.inDryftGroupOrNotDryft('tunnel', K + 11), true)
     assert.strictEqual(c.inDryftGroupOrNotDryft('anyone', K - 5), true)
+})
+
+test('dryft account: in the fork entry, placeholder key refused at startup', () => {
+    const e = realConfig.history[K]
+    assert.strictEqual(e.dryftAccount.name, 'dryft')
+    assert.deepStrictEqual(e.freeAccountCreators, ['dryft'])
+    assert.strictEqual(e.dryftFee, 20)
+    assert.ok(/invalid pub key/.test(chain.checkDryftAccounts()))
+    const saved = e.dryftAccount
+    e.dryftAccount = Object.assign({}, saved, { pub: keyPair().pub })
+    try { assert.strictEqual(chain.checkDryftAccounts(), null) } finally { e.dryftAccount = saved }
+})
+
+test('dryft account: created at the first Dryft block with 0 balance, never overwritten', () => {
+    const accts = {}
+    const saved = { findOne: cache.findOne, insertOne: cache.insertOne }
+    cache.findOne = (c, q, cb) => cb(null, accts[q.name] ? JSON.parse(JSON.stringify(accts[q.name])) : null)
+    cache.insertOne = (c, doc, cb) => { accts[doc.name] = doc; cb() }
+    try {
+        const entry = { dryftAccount: { name: 'dryft', pub: 'PUBX', baseBwGrowth: 1000000 } }
+        chain.createDryftAccount({ _id: K + 1, timestamp: 5 }, entry, () => {})
+        assert.strictEqual(accts.dryft.balance, 0)
+        assert.strictEqual(accts.dryft.pub, 'PUBX')
+        assert.strictEqual(accts.dryft.baseBwGrowth, 1000000)
+        accts.dryft.balance = 77
+        chain.createDryftAccount({ _id: K + 1, timestamp: 6 }, { dryftAccount: { name: 'dryft', pub: 'OTHER' } }, () => {})
+        assert.strictEqual(accts.dryft.balance, 77)
+        assert.strictEqual(accts.dryft.pub, 'PUBX')
+    } finally { Object.assign(cache, saved) }
+})
+
+test('free account creation: dtube before the fork, only dryft after it', () => {
+    const savedF = config.freeAccountCreators, savedP = config.masterPowers
+    try {
+        delete config.freeAccountCreators
+        delete config.masterPowers
+        assert.strictEqual(chain.isFreeAccountCreator('dtube'), true)
+        assert.strictEqual(chain.isFreeAccountCreator('dryft'), false)
+        config.freeAccountCreators = ['dryft']
+        config.masterPowers = false
+        assert.strictEqual(chain.isFreeAccountCreator('dryft'), true)
+        assert.strictEqual(chain.isFreeAccountCreator('dtube'), false)
+        assert.strictEqual(chain.isFreeAccountCreator('brianphobos'), false)
+        assert.strictEqual(realConfig.history[K].masterPowers, false)
+    } finally { config.freeAccountCreators = savedF; config.masterPowers = savedP }
+})
+
+test('5% share: comes out of the master fee, total printed unchanged', () => {
+    const eco = require('../src/economics')
+    const before = { masterFee: 9 }
+    const after = { masterFee: 9, dryftFee: 20, dryftAccount: { name: 'dryft' } }
+    let totBefore = 0, totAfter = 0, dry = 0, gross = 0
+    for (let i = 0; i < 500; i++) {
+        const coins = 37 + (i * 53) % 400
+        const a = eco.splitMasterFee(gross, coins, before)
+        const b = eco.splitMasterFee(gross, coins, after)
+        assert.strictEqual(a.dryft, 0)
+        assert.strictEqual(a.total, b.total, 'same total printed')
+        assert.ok(b.dryft <= b.total)
+        totBefore += a.total; totAfter += b.total; dry += b.dryft; gross += coins
+    }
+    assert.strictEqual(totBefore, totAfter)
+    assert.strictEqual(dry, Math.floor(gross / 20))
+    // about 5% of rewards to dryft, about 6.1% left for dtube
+    assert.ok(Math.abs(dry / gross - 0.05) < 0.001)
+    assert.ok(Math.abs((totAfter - dry) / gross - (1 / 9 - 1 / 20)) < 0.002)
 })
 
 // async: a real signed transfer must pass the hash AND the bson round-trip

@@ -263,32 +263,60 @@ let eco = {
             }, function() {
                 if (config.masterFee > 0 && newCoins > 0) {
                     // apply the master fee
-                    let distBefore = content.distGross
-                    if (!distBefore) distBefore = 0
-                    let distAfter = distBefore + newCoins
-                    let benefReward = Math.floor(distAfter/config.masterFee) - Math.floor(distBefore/config.masterFee)
-                    if (benefReward > 0) 
-                        cache.updateOne('accounts', {name: config.masterName}, {$inc: {balance: benefReward}}, function() {
-                            cache.insertOne('distributed', {
-                                name: config.masterName,
-                                dist: benefReward,
-                                ts: currentVote.ts,
-                                _id: content.author+'/'+content.link+'/'+currentVote.u+'/'+config.masterName
-                            }, function() {
-                                cache.findOne('accounts', {name: config.masterName}, function(err, masterAccount) {
-                                    masterAccount.balance -= benefReward
-                                    transaction.updateGrowInts(masterAccount, currentVote.ts, function() {
-                                        transaction.adjustNodeAppr(masterAccount, benefReward, function() {
-                                            cb(newCoins, benefReward, newBurn)
+                    const fee = eco.splitMasterFee(content.distGross, newCoins, config)
+                    const benefReward = fee.total
+                    const dryftPart = fee.dryft
+                    const dryftName = config.dryftAccount && config.dryftAccount.name
+                    const payBenef = (name, amount, next) => {
+                        if (!(amount > 0)) return next(0)
+                        cache.findOne('accounts', {name: name}, function(err, exists) {
+                            if (!exists) return next(0)
+                            cache.updateOne('accounts', {name: name}, {$inc: {balance: amount}}, function() {
+                                cache.insertOne('distributed', {
+                                    name: name,
+                                    dist: amount,
+                                    ts: currentVote.ts,
+                                    _id: content.author+'/'+content.link+'/'+currentVote.u+'/'+name
+                                }, function() {
+                                    cache.findOne('accounts', {name: name}, function(err, benefAccount) {
+                                        benefAccount.balance -= amount
+                                        transaction.updateGrowInts(benefAccount, currentVote.ts, function() {
+                                            transaction.adjustNodeAppr(benefAccount, amount, function() {
+                                                next(amount)
+                                            })
                                         })
                                     })
                                 })
+                            })
+                        })
+                    }
+                    if (benefReward > 0)
+                        payBenef(dryftName, dryftPart, function(paidDryft) {
+                            // whatever dryft did not take (no account yet) stays with the master
+                            // Dryft: masterPowers false = dtube gets no master fee
+                            const masterPart = config.masterPowers === false ? 0 : benefReward - paidDryft
+                            payBenef(config.masterName, masterPart, function(paidMaster) {
+                                cb(newCoins, paidDryft + paidMaster, newBurn)
                             })
                         })
                     else cb(newCoins, 0)
                 } else cb(newCoins, 0)
             })
         })
+    },
+    // Master fee on a content's new rewards. total = what the master fee
+    // prints (unchanged formula). Dryft: dryft = 1/dryftFee of the rewards,
+    // carved OUT of total (never more), so total inflation is unchanged.
+    // Before the fork dryftFee is unset and dryft is 0.
+    splitMasterFee: (distGross, newCoins, cfg) => {
+        const distBefore = distGross || 0
+        const distAfter = distBefore + newCoins
+        const total = Math.floor(distAfter/cfg.masterFee) - Math.floor(distBefore/cfg.masterFee)
+        let dryft = 0
+        if (Number.isInteger(cfg.dryftFee) && cfg.dryftFee > 0 && cfg.dryftAccount && cfg.dryftAccount.name && total > 0)
+            dryft = Math.max(0, Math.min(total,
+                Math.floor(distAfter/cfg.dryftFee) - Math.floor(distBefore/cfg.dryftFee)))
+        return { total: total, dryft: dryft }
     },
     print: (vt) => {
         // loads current reward pool data

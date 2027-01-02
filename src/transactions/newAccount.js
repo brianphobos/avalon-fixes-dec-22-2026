@@ -31,7 +31,11 @@ module.exports = {
             else
                 cache.findOne('accounts', {name: tx.sender}, function(err, account) {
                     if (err) { logr.error('newAccount error', err); return cb(false, 'internal error') }
-                    if (dao.availableBalance(account,ts) < eco.accountPrice(lowerUser))
+                    // Dryft: a free creator other than the master (dryft) may
+                    // hold no coins at all; the master keeps its old check.
+                    if (account && account.name !== config.masterName && chain.isFreeAccountCreator(account.name))
+                        cb(true)
+                    else if (dao.availableBalance(account,ts) < eco.accountPrice(lowerUser))
                         cb(false, 'invalid tx not enough balance')
                     else
                         cb(true)
@@ -42,7 +46,7 @@ module.exports = {
         let newAccBw = {v:0,t:0}
         let newAccVt = {v:0,t:0}
         let baseBwGrowth = 0
-        if (!config.masterNoPreloadAcc || tx.sender !== config.masterName || config.masterPaysForUsernames) {
+        if (!config.masterNoPreloadAcc || !chain.isFreeAccountCreator(tx.sender) || config.masterPaysForUsernames) {
             if (config.preloadVt)
                 newAccVt = {v:Math.floor(eco.accountPrice(tx.data.name)*config.vtPerBurn*config.preloadVt/100),t:ts}
             if (config.preloadBwGrowth) {
@@ -65,7 +69,7 @@ module.exports = {
                 ts: ts
             }
         }, function(){
-            if (tx.sender !== config.masterName || config.masterPaysForUsernames)
+            if (!chain.isFreeAccountCreator(tx.sender) || config.masterPaysForUsernames)
                 cache.updateOne('accounts', 
                     {name: tx.sender},
                     {$inc: {balance: -eco.accountPrice(tx.data.name)}}, function() {

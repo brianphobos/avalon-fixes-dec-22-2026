@@ -38,6 +38,14 @@ for (const h of chain.fixedLeadersKeys()) {
     }
 }
 
+{
+    const err = chain.checkDryftAccounts()
+    if (err) {
+        logr.fatal(err + '. Fill in the dryft account public key in src/config.js before starting.')
+        process.exit(1)
+    }
+}
+
 // R39: validate the persistence timeouts at startup, so a bad PERSIST_MAX_MS
 // (NaN/0/negative) or a clamped socket timeout is visible before the first
 // write instead of silently becoming an unbounded Mongo operation.

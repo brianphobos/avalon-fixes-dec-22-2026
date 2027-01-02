@@ -26,7 +26,7 @@ module.exports = {
         let newAccBw = {v:tx.data.bw,t:ts}
         let newAccVt = {v:0,t:0}
         let baseBwGrowth = 0
-        if (!config.masterNoPreloadAcc || tx.sender !== config.masterName || config.masterPaysForUsernames) {
+        if (!config.masterNoPreloadAcc || !chain.isFreeAccountCreator(tx.sender) || config.masterPaysForUsernames) {
             if (config.preloadVt)
                 newAccVt = {v:eco.accountPrice(tx.data.name)*config.vtPerBurn*config.preloadVt/100,t:ts}
             if (config.preloadBwGrowth)
@@ -47,7 +47,7 @@ module.exports = {
                 ts: ts
             }
         }, function(){
-            if (tx.sender !== config.masterName || config.masterPaysForUsernames)
+            if (!chain.isFreeAccountCreator(tx.sender) || config.masterPaysForUsernames)
                 cache.updateOne('accounts', 
                     {name: tx.sender},
                     {$inc: {balance: -eco.accountPrice(tx.data.name)}}, function() {

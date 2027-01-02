@@ -43,7 +43,14 @@ wait_height() { local t=0
 stop_int() { for n in "$@"; do docker kill -s INT "avalon-drills-$n" >/dev/null 2>&1; done
     for n in "$@"; do for i in $(seq 1 30); do
         docker ps --format '{{.Names}}' | grep -qx "avalon-drills-$n" || break; sleep 2; done; done; }
-start() { $C up -d --no-build "$@" >/dev/null 2>&1; }
+start() { local n i
+    for i in 1 2 3; do
+        $C up -d --no-build "$@" >/dev/null 2>&1
+        local missing=0
+        for n in "$@"; do docker ps --format '{{.Names}}' | grep -qx "avalon-drills-$n" || missing=1; done
+        [ $missing = 0 ] && return 0
+        echo "  (start $* did not take, retry $i)"; sleep 5
+    done; return 1; }
 agree_at() { local h=$1; shift; local ref="" n x
     for n in "$@"; do x=$(bhash "$n" "$h")
         [ -z "$x" ] && { echo "  no block $h on $n"; return 1; }
@@ -84,6 +91,8 @@ for n in fork4 humble; do
         HUMBLE_PRIV=$(echo "$owner" | jq -r .priv)
     fi
 done
+DRYFT_KEY=$(docker exec $S node src/cli.js keypair)
+DRYFT_PUB=$(echo "$DRYFT_KEY" | jq -r .pub); DRYFT_PRIV=$(echo "$DRYFT_KEY" | jq -r .priv)
 sleep 12
 docker exec $S node src/cli.js transfer humble 5000 -A http://bootstrap:3001 -K $MASTER_PRIV -M dtube >/dev/null
 sleep 12
@@ -104,8 +113,10 @@ for n in "${FIXED[@]}"; do
     [ -n "$pub" ] && [ "$pub" != null ] || { echo "no key for $n"; exit 1; }
     leaders=$(echo "$leaders" | jq --arg n "$n" --arg p "$pub" '. + [{name:$n, pub:$p}]')
 done
-jq -n --argjson h "$H" --argjson l "$leaders" '{height:$h, leaders:$l, chainId:"dryft-test",
-    dryftBackups:7, committeeBackups:1, heartbeatWindow:100, frozenAccounts:["humble"]}' \
+jq -n --argjson h "$H" --argjson l "$leaders" --arg dp "$DRYFT_PUB" '{height:$h, leaders:$l, chainId:"dryft-test",
+    dryftBackups:7, committeeBackups:1, heartbeatWindow:100, frozenAccounts:["humble"],
+    dryftAccount:{name:"dryft", pub:$dp, baseBwGrowth:1000000}, freeAccountCreators:["dryft"],
+    dryftFee:20, masterPowers:false}' \
     | docker exec -i $S sh -c "cat > /avalon/config/testnet-keys/fork-leaders.json"
 docker rm -f $S >/dev/null 2>&1
 $C run -d --no-deps --name $S --entrypoint sleep setup infinity >/dev/null   # re-read overlay for CHAIN_ID default
@@ -137,6 +148,38 @@ r=$(sendtx dryft-test dtube "$DTPRIV" '{"type":3,"data":{"receiver":"miner1","am
 echo "$r" | grep -qE '^[0-9]+$' && ok "tx with the chain ID accepted (head $r)" || bad "tx with chain ID answer: $r"
 r=$(sendtx dryft-test dtube "$DTPRIV" '{"type":3,"data":{"receiver":"humble","amount":1,"memo":""}}')
 echo "$r" | grep -q "frozen" && ok "transfer to humble refused: $r" || bad "transfer to humble answer: $r"
+
+log "== Phase 5b: dryft account, free creation, 5% share, dtube powers off =="
+cli() { docker exec -e CHAIN_ID=dryft-test $S node src/cli.js "$@" -A http://miner5:3001; }
+bal() { api miner5 "account/$1" | jq -r '.balance // "none"'; }
+[ "$(bal dryft)" = 0 ] && ok "dryft account created by the fork, balance 0" || bad "dryft balance $(bal dryft)"
+NB=$(docker exec $S node src/cli.js keypair | jq -r .pub)
+cli account "$NB" newbie1 -K "$DRYFT_PRIV" -M dryft >/dev/null 2>&1; sleep 9
+[ "$(bal newbie1)" = 0 ] && [ "$(bal dryft)" = 0 ] && ok "dryft created newbie1 for free with no coins" || bad "newbie1: $(bal newbie1), dryft $(bal dryft)"
+D0=$(bal dtube)
+cli account "$NB" newbie2 -K $MASTER_PRIV -M dtube >/dev/null 2>&1; sleep 9
+D1=$(bal dtube)
+if [ "$(bal newbie2)" = none ]; then ok "dtube cannot create accounts on Dryft at all"
+elif [ "$D1" -lt "$D0" ]; then ok "dtube now pays for accounts ($D0 -> $D1)"
+else bad "dtube still creates accounts for free ($D0 -> $D1)"; fi
+M1PRIV=$(docker exec $S cat /avalon/config/testnet-keys/miner1.json | jq -r .priv)
+M2PRIV=$(docker exec $S cat /avalon/config/testnet-keys/miner2.json | jq -r .priv)
+# posts are signed by the owner key; the drill keys hold the leader key, so fall back to master
+cli comment f3post '' '' '{"title":"f3"}' 1 dryft -K $MASTER_PRIV -M dtube >/dev/null 2>&1; sleep 9
+DRY0=$(bal dryft); DT0=$(bal dtube)
+for v in miner1 miner2 miner3; do
+    vp=$(docker exec $S cat /avalon/config/testnet-keys/$v.json | jq -r .priv)
+    cli vote f3post dtube 500 dryft -K "$vp" -M $v 2>&1 | head -1
+done
+sleep 12
+C=$(api miner5 content/dtube/f3post); G=$(echo "$C" | jq -r '.distGross // 0')
+DRY1=$(bal dryft); DT1=$(bal dtube)
+echo "  content distGross=$G  dryft $DRY0 -> $DRY1  dtube $DT0 -> $DT1"
+if [ "$G" != 0 ] && [ "$G" != null ]; then
+    exp=$(python3 -c "import math;print(math.floor($G/20))")
+    [ "$((DRY1-DRY0))" = "$exp" ] && ok "dryft got 5% of the post's rewards ($exp of $G)" || bad "dryft got $((DRY1-DRY0)), expected $exp"
+    [ "$DT1" = "$DT0" ] && ok "dtube got no master fee (balance unchanged)" || bad "dtube balance moved $DT0 -> $DT1"
+else echo "[INFO] no content rewards printed in the drill (distGross=$G); 5% share covered by unit tests"; fi
 
 log "== Phase 6: a backup joins the confirming group =="
 t=0; while [ $t -lt 240 ]; do c=$(api miner5 consensus | jq -r '.eligibleCount'); [ "$c" = 4 ] && break; sleep 10; t=$((t+10)); done

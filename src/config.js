@@ -284,6 +284,21 @@ let config = {
         //   so nothing signed for Avalon is valid here and the reverse.
         // - frozenAccounts: balance burned at the first Dryft block, every tx
         //   from or to the account refused (Brian: teamhumble).
+        // - dryftAccount: the chain's own account `dryft`, created at the first
+        //   Dryft block with this public key (Brian's; placeholder until sent,
+        //   the node refuses to start with it). baseBwGrowth gives it bandwidth
+        //   like holding 10,000 DTC, without any coins, so it can transact.
+        // - freeAccountCreators: may create accounts without paying the
+        //   account price (as the master account dtube always could).
+        // - dryftFee: 1/20 = 5% of the content rewards each vote prints goes to
+        //   `dryft`, taken OUT of the master fee dtube already gets (1/9 of
+        //   rewards, about 11%). Total inflation does not change; dtube's cut
+        //   drops to about 6%. One number: 20 = 5%, 10 = 10%, 0 = off.
+        // - masterPowers: false (Brian, 2027-01-02): dtube loses its special
+        //   powers on Dryft: no master fee and no free account creation. Its
+        //   balance is not touched. The master fee is then no longer printed,
+        //   except dryft's 5%, so new DTC from content rewards drops from
+        //   about 11% extra to 5% extra. true restores dtube's powers.
         // - The 13,325,000 rules (skips, jail, lastTurn quorum, force-finalize)
         //   start here instead, so backups' misses are recorded from block 1.
         13320067: {
@@ -297,6 +312,10 @@ let config = {
             heartbeatWindow: 100,
             chainId: 'dryft-1',
             frozenAccounts: ['teamhumble'],
+            dryftAccount: { name: 'dryft', pub: 'REPLACE_WITH_DRYFT_ACCOUNT_PUB', baseBwGrowth: 1000000 },
+            freeAccountCreators: ['dryft'],
+            dryftFee: 20,
+            masterPowers: false,
             forceFinalize: true,
             consensusSigVersion: 2,
             skipRecording: true,
@@ -410,7 +429,8 @@ let config = {
             // The Dryft fork rules are hard-fork rules only: they can never be
             // changed by a governance proposal.
             let allowedKeys = Object.values(config.history).flatMap(h => Object.keys(h))
-                .filter(k => ['fixedLeaders', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'chainId', 'frozenAccounts'].indexOf(k) === -1)
+                .filter(k => ['fixedLeaders', 'dryftBackups', 'committeeBackups', 'heartbeatWindow', 'chainId', 'frozenAccounts',
+                    'dryftAccount', 'freeAccountCreators', 'dryftFee', 'masterPowers'].indexOf(k) === -1)
             allowedKeys.push('_id')
             Object.keys(govConfig).forEach(k => {
                 const override = govConfig[k]

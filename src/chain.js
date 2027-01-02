@@ -2027,6 +2027,51 @@ let chain = {
                 delete chain.recentTxs[hash]
         })
     },
+    // Dryft: create the chain's own account at the first Dryft block, from the
+    // history entry at block._id - 1. No coins are printed; it gets bandwidth
+    // growth only. If the name already exists it is left as it is.
+    createDryftAccount: (block, entry, cb) => {
+        const a = entry && entry.dryftAccount
+        if (!a || typeof a.name !== 'string') return cb()
+        cache.findOne('accounts', {name: a.name}, (e, acc) => {
+            if (acc) {
+                logr.warn('Dryft fork: account ' + a.name + ' already exists, not created')
+                return cb()
+            }
+            logr.info('Dryft fork: creating account ' + a.name)
+            cache.insertOne('accounts', {
+                name: a.name,
+                pub: a.pub,
+                balance: 0,
+                bw: { v: 0, t: block.timestamp },
+                vt: { v: 0, t: block.timestamp },
+                baseBwGrowth: Number.isInteger(a.baseBwGrowth) ? a.baseBwGrowth : 0,
+                follows: [],
+                followers: [],
+                keys: [],
+                created: { by: 'dryft-fork', ts: block.timestamp }
+            }, () => cb())
+        })
+    },
+    // Startup check for the dryftAccount entries: a well-formed public key.
+    checkDryftAccounts: () => {
+        const hist = config.history || {}
+        for (const h of Object.keys(hist)) {
+            const a = hist[h] && hist[h].dryftAccount
+            if (!a) continue
+            if (typeof a.name !== 'string' || !a.name) return 'dryftAccount at ' + h + ' has no name'
+            try {
+                if (!secp256k1.publicKeyVerify(bs58.decode(a.pub))) throw new Error('bad key')
+            } catch (e) {
+                return 'dryftAccount ' + a.name + ' at block ' + h + ' has an invalid pub key: ' + a.pub
+            }
+        }
+        return null
+    },
+    isFreeAccountCreator: (name) => {
+        if (name === config.masterName && config.masterPowers !== false) return true
+        return Array.isArray(config.freeAccountCreators) && config.freeAccountCreators.indexOf(name) !== -1
+    },
     applyHardfork: (block,cb) => {
         // Do something on hardfork block after tx executions and before leader rewards distribution
         // As this is not a real transaction, no actual transaction is considered executed here
@@ -2039,7 +2084,8 @@ let chain = {
             let burned = 0
             const next = (i) => {
                 if (i >= names.length)
-                    return cb(null, { executed: false, distributed: 0, burned: burned })
+                    return chain.createDryftAccount(block, prev, () =>
+                        cb(null, { executed: false, distributed: 0, burned: burned }))
                 cache.findOne('accounts', {name: names[i]}, (e, acc) => {
                     if (!acc) return next(i + 1)
                     burned += acc.balance || 0
@@ -2057,6 +2103,9 @@ let chain = {
             }
             return next(0)
         }
+        if (prev && prev.dryftAccount)
+            return chain.createDryftAccount(block, prev, () =>
+                cb(null, { executed: false, distributed: 0, burned: 0 }))
         if (block._id === 17150000)
             // Clear @dtube.airdrop account
             cache.findOne('accounts', {name: config.burnAccount}, (e,burnAccount) => {
